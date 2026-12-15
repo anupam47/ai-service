@@ -1,5 +1,24 @@
 # CI/CD Operations
 
+## Repository status
+
+The public repository is https://github.com/anupam47/ai-service.
+
+The following GitHub settings are currently configured:
+
+- `main` is the default branch.
+- Merge commits are enabled.
+- Squash merges and rebase merges are disabled.
+- Native auto-merge is enabled.
+- Head branches are not automatically deleted.
+- `main` requires pull requests and the `quality-gate` status check.
+- Branches must be up to date before merging.
+- Administrators are subject to mandatory checks.
+- Force pushes and branch deletion are prohibited.
+- Human approval is not required.
+
+Render deployment is not configured or verified in this phase.
+
 ## Branching strategy
 
 - `main` is the stable production branch.

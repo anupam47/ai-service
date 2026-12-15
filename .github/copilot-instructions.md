@@ -22,3 +22,8 @@
 - Do not commit `.env`, credentials, private keys, or ignored build artifacts.
 - Use GitHub CLI through `scripts/release-dev.mjs` for authenticated releases; do not use the default GitHub Actions token for release automation.
 - Verify external repository, branch protection, auto-merge, and Render settings before claiming deployment automation is operational.
+- Production merges must target `main` through a pull request and satisfy the `quality-gate` status check.
+- Merge commits are allowed; squash and rebase merging are disabled for the repository.
+- Native auto-merge may only be enabled after required status checks pass.
+- Do not direct-push to `main`, force-push, delete shared branches, or bypass branch protection.
+- Synchronize `develop` with `main` using a normal merge after a release merge commit; do not rebase or rewrite shared history.
