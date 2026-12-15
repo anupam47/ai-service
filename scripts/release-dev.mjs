@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import readline from 'node:readline/promises';
 import process from 'node:process';
+import { classifyPullRequest, classifyWorkflow, compareCommitSha } from './release-utils.mjs';
 
 function run(command, args, options = {}) {
   const result = spawnSync(command, args, {
@@ -33,6 +34,137 @@ function hasCommand(command) {
     stdio: 'ignore',
   });
   return result.status === 0;
+}
+
+const sleep = (milliseconds) =>
+  new Promise((resolve) => {
+    setTimeout(resolve, milliseconds);
+  });
+
+async function pollPullRequest(prUrl, timeoutMilliseconds = 900000) {
+  const deadline = Date.now() + timeoutMilliseconds;
+
+  while (Date.now() < deadline) {
+    const pr = JSON.parse(
+      output('gh', [
+        'pr',
+        'view',
+        prUrl,
+        '--json',
+        'state,mergeCommit,mergeable,statusCheckRollup,url',
+      ]),
+    );
+    const classification = classifyPullRequest(pr);
+
+    if (classification === 'merged') {
+      return pr;
+    }
+    if (classification === 'closed') {
+      throw new Error(`Pull request closed without merging: ${prUrl}`);
+    }
+    if (classification === 'conflict') {
+      throw new Error(`Pull request has merge conflicts: ${prUrl}`);
+    }
+    if (classification === 'open') {
+      const failedCheck = (pr.statusCheckRollup ?? []).find(
+        (check) =>
+          check.conclusion === 'FAILURE' ||
+          check.conclusion === 'CANCELLED' ||
+          check.conclusion === 'TIMED_OUT',
+      );
+      if (failedCheck) {
+        throw new Error(`Required CI check failed: ${failedCheck.name ?? 'quality-gate'}`);
+      }
+    }
+
+    await sleep(10000);
+  }
+
+  throw new Error(`Timed out waiting for pull request to merge: ${prUrl}`);
+}
+
+async function waitForWorkflow(sha, timeoutMilliseconds = 900000) {
+  const deadline = Date.now() + timeoutMilliseconds;
+
+  while (Date.now() < deadline) {
+    const runs = JSON.parse(
+      output('gh', [
+        'run',
+        'list',
+        '--repo',
+        'anupam47/ai-service',
+        '--commit',
+        sha,
+        '--limit',
+        '20',
+        '--json',
+        'databaseId,status,conclusion,url,headSha,workflowName',
+      ]),
+    );
+    const run = runs.find(
+      (candidate) =>
+        candidate.workflowName === 'CI Quality Gate' && compareCommitSha(candidate.headSha, sha),
+    );
+
+    if (run) {
+      const classification = classifyWorkflow(run);
+      if (classification === 'success') {
+        return run;
+      }
+      if (classification === 'failed') {
+        throw new Error(`Main CI failed for commit ${sha}: ${run.url}`);
+      }
+    }
+
+    await sleep(10000);
+  }
+
+  throw new Error(`Timed out waiting for main CI to complete for commit ${sha}`);
+}
+
+async function waitForProduction(expectedSha, timeoutMilliseconds = 900000) {
+  const deadline = Date.now() + timeoutMilliseconds;
+  const baseUrl = 'https://ai-service-lzm9.onrender.com';
+
+  while (Date.now() < deadline) {
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 15000);
+      const healthResponse = await fetch(`${baseUrl}/health`, { signal: controller.signal });
+      clearTimeout(timeout);
+
+      if (healthResponse.status !== 200) {
+        await sleep(10000);
+        continue;
+      }
+
+      const versionController = new AbortController();
+      const versionTimeout = setTimeout(() => versionController.abort(), 15000);
+      const versionResponse = await fetch(`${baseUrl}/version`, {
+        signal: versionController.signal,
+      });
+      clearTimeout(versionTimeout);
+
+      if (!versionResponse.ok) {
+        await sleep(10000);
+        continue;
+      }
+
+      const version = await versionResponse.json();
+      if (typeof version.commit === 'string' && compareCommitSha(version.commit, expectedSha)) {
+        const health = await healthResponse.json();
+        if (health.success === true && health.status === 'healthy') {
+          return { version, health, url: baseUrl };
+        }
+      }
+    } catch {
+      // Render cold starts and temporary network failures are expected.
+    }
+
+    await sleep(10000);
+  }
+
+  throw new Error(`Timed out waiting for Render to serve merge commit ${expectedSha}: ${baseUrl}`);
 }
 
 const args = process.argv.slice(2);
@@ -288,8 +420,45 @@ if (prs.length > 0) {
   console.log(`Created pull request: ${prUrl}`);
 }
 
-run('gh', ['pr', 'merge', prUrl, '--auto', '--merge']);
+const existingPrView = JSON.parse(
+  output('gh', ['pr', 'view', prUrl, '--json', 'state,mergeCommit,mergeable,statusCheckRollup']),
+);
 
-console.log('\nAuto-merge requested with merge-commit strategy.');
+if (existingPrView.state !== 'MERGED') {
+  run('gh', ['pr', 'merge', prUrl, '--auto', '--merge']);
+  console.log('\nAuto-merge requested with merge-commit strategy.');
+} else {
+  console.log('\nPull request is already merged; resuming release verification.');
+}
+
 console.log(`Pull request: ${prUrl}`);
-run('gh', ['pr', 'view', prUrl, '--json', 'state,mergeable,statusCheckRollup']);
+const mergedPr = await pollPullRequest(prUrl);
+const mergeCommit = mergedPr.mergeCommit?.oid;
+if (!mergeCommit) {
+  throw new Error(`Merged pull request did not provide a merge commit: ${prUrl}`);
+}
+console.log(`Pull request merged at ${mergeCommit}`);
+
+const mainRun = await waitForWorkflow(mergeCommit);
+console.log(`Main CI passed: ${mainRun.url}`);
+
+const production = await waitForProduction(mergeCommit);
+console.log(`Production version matched ${mergeCommit}: ${production.url}/version`);
+
+run('git', ['fetch', 'origin', '--prune']);
+const mainCommit = output('git', ['rev-parse', 'origin/main']);
+if (!compareCommitSha(mainCommit, mergeCommit)) {
+  throw new Error(
+    `origin/main (${mainCommit}) does not contain the expected merge commit (${mergeCommit})`,
+  );
+}
+
+run('git', ['merge', '--ff-only', 'origin/main']);
+run('git', ['switch', 'main']);
+run('git', ['merge', '--ff-only', 'origin/main']);
+run('git', ['switch', 'develop']);
+run('git', ['push', 'origin', 'develop']);
+
+console.log('\nRelease verification and branch synchronization completed.');
+console.log(`Merge commit: ${mergeCommit}`);
+console.log(`Production health: ${production.health.status}`);

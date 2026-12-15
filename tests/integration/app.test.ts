@@ -3,6 +3,17 @@ import { describe, expect, it } from 'vitest';
 import { app } from '../../src/app.js';
 
 describe('application foundation', () => {
+  it('returns deployment metadata with no fabricated commit', async () => {
+    const response = await request(app).get('/version');
+
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual({
+      service: 'ai-service',
+      version: '1.0.0',
+      commit: null,
+      environment: 'test',
+    });
+  });
   it('returns a healthy process liveness response', async () => {
     const response = await request(app).get('/health');
 

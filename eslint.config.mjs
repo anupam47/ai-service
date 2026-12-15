@@ -9,6 +9,10 @@ export default tseslint.config(
       globals: {
         console: 'readonly',
         process: 'readonly',
+        AbortController: 'readonly',
+        fetch: 'readonly',
+        setTimeout: 'readonly',
+        clearTimeout: 'readonly',
       },
     },
   },

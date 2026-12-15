@@ -157,6 +157,15 @@ GET /health
 
 Returns process liveness information and HTTP 200. A separate readiness endpoint will be added after database or dependency integration.
 
+## Production endpoints
+
+- Health: https://ai-service-lzm9.onrender.com/health
+- Deployment metadata: https://ai-service-lzm9.onrender.com/version
+
+The `/version` response contains the service name, package application version, deployed commit SHA when available, and runtime environment. It never exposes environment variables or secrets.
+
+Render cold starts may temporarily delay the first response. Production verification compares the merge commit returned by `/version` with the merge commit on `main`.
+
 ## Future roadmap
 
 1. AI Interview Coach
