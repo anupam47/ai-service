@@ -5,7 +5,9 @@ import {
   classifyWorkflow,
   compareCommitSha,
   isFastForwardEligible,
+  isPastDeadline,
   parseCommitList,
+  shouldResumeRelease,
 } from '../../scripts/release-utils.mjs';
 
 describe('release utility logic', () => {
@@ -42,5 +44,12 @@ describe('release utility logic', () => {
   it('requires both commits for fast-forward eligibility', () => {
     expect(isFastForwardEligible('6324e20', '499fcf55', true)).toBe(true);
     expect(isFastForwardEligible('', '499fcf55', true)).toBe(false);
+  });
+
+  it('detects bounded polling timeout and resume mode', () => {
+    expect(isPastDeadline(100, 100)).toBe(true);
+    expect(isPastDeadline(101, 100)).toBe(false);
+    expect(shouldResumeRelease(['--resume-pr', '12'])).toBe(true);
+    expect(shouldResumeRelease(['--dry-run'])).toBe(false);
   });
 });

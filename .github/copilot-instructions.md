@@ -29,3 +29,6 @@
 - Synchronize `develop` with `main` using a normal merge after a release merge commit; do not rebase or rewrite shared history.
 - A release is not complete until its exact merge commit passes main CI and production `/version` plus `/health` are verified.
 - `/version` must expose only service identity, package version, non-sensitive commit metadata, and runtime environment.
+- Production startup requires validated `MONGODB_URI`; importing `app.ts` must never connect to MongoDB or start a listener.
+- Future feature repositories/models must use `ai_service_db` and must not access Taans collections or credentials.
+- Use Mongoose infrastructure modules outside feature controllers and validate database configuration through Zod.

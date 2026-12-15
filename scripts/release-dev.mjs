@@ -1,7 +1,13 @@
 import { spawnSync } from 'node:child_process';
 import readline from 'node:readline/promises';
 import process from 'node:process';
-import { classifyPullRequest, classifyWorkflow, compareCommitSha } from './release-utils.mjs';
+import {
+  classifyPullRequest,
+  classifyWorkflow,
+  compareCommitSha,
+  isPastDeadline,
+  shouldResumeRelease,
+} from './release-utils.mjs';
 
 function run(command, args, options = {}) {
   const result = spawnSync(command, args, {
@@ -44,7 +50,7 @@ const sleep = (milliseconds) =>
 async function pollPullRequest(prUrl, timeoutMilliseconds = 900000) {
   const deadline = Date.now() + timeoutMilliseconds;
 
-  while (Date.now() < deadline) {
+  while (!isPastDeadline(deadline)) {
     const pr = JSON.parse(
       output('gh', [
         'pr',
@@ -86,7 +92,7 @@ async function pollPullRequest(prUrl, timeoutMilliseconds = 900000) {
 async function waitForWorkflow(sha, timeoutMilliseconds = 900000) {
   const deadline = Date.now() + timeoutMilliseconds;
 
-  while (Date.now() < deadline) {
+  while (!isPastDeadline(deadline)) {
     const runs = JSON.parse(
       output('gh', [
         'run',
@@ -126,7 +132,7 @@ async function waitForProduction(expectedSha, timeoutMilliseconds = 900000) {
   const deadline = Date.now() + timeoutMilliseconds;
   const baseUrl = 'https://ai-service-lzm9.onrender.com';
 
-  while (Date.now() < deadline) {
+  while (!isPastDeadline(deadline)) {
     try {
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 15000);
@@ -154,7 +160,22 @@ async function waitForProduction(expectedSha, timeoutMilliseconds = 900000) {
       if (typeof version.commit === 'string' && compareCommitSha(version.commit, expectedSha)) {
         const health = await healthResponse.json();
         if (health.success === true && health.status === 'healthy') {
-          return { version, health, url: baseUrl };
+          const readyController = new AbortController();
+          const readyTimeout = setTimeout(() => readyController.abort(), 15000);
+          const readyResponse = await fetch(`${baseUrl}/ready`, {
+            signal: readyController.signal,
+          });
+          clearTimeout(readyTimeout);
+          if (readyResponse.ok) {
+            const ready = await readyResponse.json();
+            if (
+              ready.success === true &&
+              ready.status === 'ready' &&
+              ready.dependencies?.mongodb === 'connected'
+            ) {
+              return { version, health, ready, url: baseUrl };
+            }
+          }
         }
       }
     } catch {
@@ -169,12 +190,24 @@ async function waitForProduction(expectedSha, timeoutMilliseconds = 900000) {
 
 const args = process.argv.slice(2);
 const dryRun = args.includes('--dry-run');
+const resumeIndex = args.indexOf('--resume-pr');
+const resumePr = resumeIndex >= 0 ? args[resumeIndex + 1] : undefined;
+const isResume = shouldResumeRelease(args);
 const message = args
-  .filter((argument) => argument !== '--dry-run')
+  .filter((argument, index) => {
+    if (argument === '--dry-run' || argument === '--resume-pr') {
+      return false;
+    }
+    return !(resumeIndex >= 0 && index === resumeIndex + 1);
+  })
   .join(' ')
   .trim();
 
-if (message.length < 10) {
+if (isResume && !resumePr) {
+  console.error('Pass a pull request number or URL: npm run release:dev -- --resume-pr 12');
+  process.exit(2);
+}
+if (!isResume && message.length < 10) {
   console.error('Provide a meaningful commit message of at least 10 characters.');
   console.error('Example: npm run release:dev -- "feat: implement interview foundation"');
   process.exit(2);
@@ -268,7 +301,7 @@ const remoteMainExists = spawnSync(
   { stdio: 'ignore' },
 );
 
-if (remoteMainExists.status === 0) {
+if (remoteMainExists.status === 0 && !isResume) {
   const mainDivergence = output('git', [
     'rev-list',
     '--left-right',
@@ -306,11 +339,75 @@ if (dryRun) {
   process.exit(0);
 }
 
+if (isResume) {
+  const status = output('git', ['status', '--porcelain']);
+  if (status) {
+    console.error(
+      'Resume mode requires a clean working tree. Preserve or commit pending work first.',
+    );
+    process.exit(1);
+  }
+  const resumedPr = JSON.parse(
+    output('gh', ['pr', 'view', resumePr, '--json', 'url,baseRefName,headRefName,state']),
+  );
+  if (resumedPr.baseRefName !== 'main' || resumedPr.headRefName !== 'develop') {
+    console.error('Resume PR must target main from develop.');
+    process.exit(1);
+  }
+  console.log(`Resuming release verification for ${resumedPr.url}`);
+  const classification = classifyPullRequest(resumedPr);
+  if (classification !== 'merged') {
+    run('gh', ['pr', 'merge', resumedPr.url, '--auto', '--merge']);
+    console.log('Native auto-merge requested; waiting for required checks.');
+  }
+  const resumedMergedPr = await pollPullRequest(resumedPr.url);
+  const resumedMergeSha = resumedMergedPr.mergeCommit?.oid;
+  if (!resumedMergeSha) {
+    throw new Error('Merged pull request did not provide a merge commit SHA.');
+  }
+  const resumedMainRun = await waitForWorkflow(resumedMergeSha);
+  console.log(`Main CI passed: ${resumedMainRun.url}`);
+  const resumedProduction = await waitForProduction(resumedMergeSha);
+  console.log(`Production version matched ${resumedMergeSha}: ${resumedProduction.url}/version`);
+  run('git', ['fetch', 'origin', '--prune']);
+  const resumedRemoteMain = output('git', ['rev-parse', 'origin/main']);
+  if (!compareCommitSha(resumedRemoteMain, resumedMergeSha)) {
+    throw new Error('origin/main does not match the resumed release merge commit.');
+  }
+  if (output('git', ['branch', '--show-current']) !== 'develop') {
+    throw new Error('Current branch changed during resume; refusing branch synchronization.');
+  }
+  if (output('git', ['status', '--porcelain'])) {
+    throw new Error('Working tree changed during resume; preserve changes before synchronization.');
+  }
+  const resumedDevelopIsMerged = run(
+    'git',
+    ['merge-base', '--is-ancestor', 'origin/develop', 'origin/main'],
+    { allowFailure: true },
+  );
+  if (resumedDevelopIsMerged.status !== 0) {
+    throw new Error(
+      'origin/develop contains concurrent work not included in origin/main; synchronize manually.',
+    );
+  }
+  run('git', ['merge', '--ff-only', 'origin/main']);
+  run('git', ['switch', 'main']);
+  run('git', ['merge', '--ff-only', 'origin/main']);
+  run('git', ['switch', 'develop']);
+  run('git', ['push', 'origin', 'develop']);
+  console.log(`Resumed release completed at ${resumedMergeSha}.`);
+  process.exit(0);
+}
+
 const rl = readline.createInterface({
   input: process.stdin,
   output: process.stdout,
 });
-const answer = (await rl.question('\nStage and release these changes? [y/N] '))
+const answer = (
+  await rl.question(
+    '\nStage changes, run checks, commit, push, request auto-merge, verify deployment, and synchronize branches? [y/N] ',
+  )
+)
   .trim()
   .toLowerCase();
 rl.close();
@@ -349,12 +446,28 @@ const deniedPatterns = [
   /(^|\/)credentials[^/]*$/i,
 ];
 
-const sensitiveFiles = stagedFiles.filter((file) =>
-  deniedPatterns.some((pattern) => pattern.test(file)),
-);
+const sensitiveFiles = stagedFiles.filter((file) => {
+  if (file === '.env.example' || file.endsWith('/.env.example')) {
+    return false;
+  }
+  return deniedPatterns.some((pattern) => pattern.test(file));
+});
 if (sensitiveFiles.length > 0) {
   console.error('Sensitive or generated files are staged. Unstage them before retrying.');
   console.error(sensitiveFiles.join('\n'));
+  process.exit(1);
+}
+
+const stagedContent = output('git', ['diff', '--cached', '--no-ext-diff', '--unified=0']);
+const sensitiveContentPatterns = [
+  /mongodb(?:\+srv)?:\/\/[^/\s:@]+:[^/\s@]+@/iu,
+  /\b(?:ghp_|github_pat_|AIza)[A-Za-z0-9_-]{20,}/u,
+  /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/u,
+];
+if (sensitiveContentPatterns.some((pattern) => pattern.test(stagedContent))) {
+  console.error(
+    'Staged content appears to contain credentials or a private key. Nothing was committed.',
+  );
   process.exit(1);
 }
 
@@ -450,6 +563,23 @@ const mainCommit = output('git', ['rev-parse', 'origin/main']);
 if (!compareCommitSha(mainCommit, mergeCommit)) {
   throw new Error(
     `origin/main (${mainCommit}) does not contain the expected merge commit (${mergeCommit})`,
+  );
+}
+
+if (output('git', ['branch', '--show-current']) !== 'develop') {
+  throw new Error('Current branch changed during release; refusing branch synchronization.');
+}
+if (output('git', ['status', '--porcelain'])) {
+  throw new Error('Working tree changed during release; preserve changes before synchronization.');
+}
+const remoteDevelopIsMerged = run(
+  'git',
+  ['merge-base', '--is-ancestor', 'origin/develop', 'origin/main'],
+  { allowFailure: true },
+);
+if (remoteDevelopIsMerged.status !== 0) {
+  throw new Error(
+    'origin/develop contains concurrent work not included in origin/main; synchronize manually.',
   );
 }
 

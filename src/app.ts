@@ -5,6 +5,7 @@ import { pinoHttp } from 'pino-http';
 import { env } from './config/env.js';
 import { apiRouter } from './routes/index.js';
 import { logger } from './shared/logger/logger.js';
+import { safeErrorDetails } from './shared/errors/safe-error.js';
 
 export const app = express();
 
@@ -60,7 +61,7 @@ app.use((error: unknown, _request: Request, response: Response, _next: NextFunct
     });
     return;
   }
-  logger.error({ err: error }, 'Unhandled application error');
+  logger.error({ error: safeErrorDetails(error) }, 'Unhandled application error');
   response.status(500).json({
     success: false,
     error: {

@@ -1,15 +1,51 @@
 import 'dotenv/config';
 import { z } from 'zod';
 
-const envSchema = z.object({
-  NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
-  PORT: z.coerce.number().int().min(1).max(65535).default(5001),
-  SERVICE_NAME: z.string().trim().min(1).default('ai-service'),
-  CLIENT_ORIGIN: z.url(),
-  LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
-  APP_COMMIT_SHA: z.string().trim().min(7).optional(),
-  RENDER_GIT_COMMIT: z.string().trim().min(7).optional(),
-});
+export const envSchema = z
+  .object({
+    NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+    PORT: z.coerce.number().int().min(1).max(65535).default(5001),
+    SERVICE_NAME: z.string().trim().min(1).default('ai-service'),
+    CLIENT_ORIGIN: z.url(),
+    LOG_LEVEL: z
+      .enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'])
+      .default('info'),
+    APP_COMMIT_SHA: z.string().trim().min(7).optional(),
+    RENDER_GIT_COMMIT: z.string().trim().min(7).optional(),
+    MONGODB_URI: z
+      .string()
+      .trim()
+      .optional()
+      .refine(
+        (value) => value === undefined || /^mongodb(?:\+srv)?:\/\/[^\s]+$/u.test(value),
+        'MONGODB_URI must be a mongodb:// or mongodb+srv:// connection string',
+      ),
+    MONGODB_DB_NAME: z.string().trim().min(1).default('ai_service_db'),
+    MONGODB_MAX_POOL_SIZE: z.coerce.number().int().min(1).max(1000).default(10),
+    MONGODB_MIN_POOL_SIZE: z.coerce.number().int().min(0).max(1000).default(0),
+    MONGODB_SERVER_SELECTION_TIMEOUT_MS: z.coerce
+      .number()
+      .int()
+      .min(100)
+      .max(120000)
+      .default(10000),
+  })
+  .superRefine((value, context) => {
+    if (value.NODE_ENV === 'production' && value.MONGODB_URI === undefined) {
+      context.addIssue({
+        code: 'custom',
+        path: ['MONGODB_URI'],
+        message: 'MONGODB_URI is required in production',
+      });
+    }
+    if (value.MONGODB_MIN_POOL_SIZE > value.MONGODB_MAX_POOL_SIZE) {
+      context.addIssue({
+        code: 'custom',
+        path: ['MONGODB_MIN_POOL_SIZE'],
+        message: 'MONGODB_MIN_POOL_SIZE cannot exceed MONGODB_MAX_POOL_SIZE',
+      });
+    }
+  });
 
 const parsed = envSchema.safeParse(process.env);
 

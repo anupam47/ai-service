@@ -4,9 +4,10 @@ services:
     runtime: node
     plan: free
     branch: main
+    autoDeployTrigger: checksPass
     buildCommand: npm ci --include=dev && npm run build
     startCommand: npm start
-    healthCheckPath: /health
+    healthCheckPath: /ready
     envVars:
       - key: NODE_ENV
         value: production
@@ -16,3 +17,13 @@ services:
         value: info
       - key: NODE_VERSION
         value: '24'
+      - key: MONGODB_DB_NAME
+        value: ai_service_db
+      - key: MONGODB_MAX_POOL_SIZE
+        value: '10'
+      - key: MONGODB_MIN_POOL_SIZE
+        value: '0'
+      - key: MONGODB_SERVER_SELECTION_TIMEOUT_MS
+        value: '10000'
+      - key: MONGODB_URI
+        sync: false

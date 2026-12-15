@@ -39,7 +39,16 @@ The release script:
 7. Polls the PR until it merges, fails, conflicts, or closes.
 8. Waits for the exact merge commit's `quality-gate` workflow on `main`.
 9. Polls https://ai-service-lzm9.onrender.com/version until it reports the merge commit and `/health` is healthy.
-10. Fast-forwards `main` and `develop`, pushes synchronized `develop`, and leaves the working branch on `develop`.
+10. Polls `/ready` until MongoDB reports `connected`.
+11. Fast-forwards `main` and `develop`, pushes synchronized `develop`, and leaves the working branch on `develop`.
+
+If monitoring times out after the PR exists or merges, resume without a new commit:
+
+```bash
+npm run release:dev -- --resume-pr <pull-request-number>
+```
+
+Resume mode requires a clean working tree and an existing PR from `develop` to `main`.
 
 Render cold starts and temporary HTTP failures are handled by bounded retries. No Render API key or deploy hook is required.
 
@@ -164,9 +173,9 @@ Solo repositories on unsupported plan tiers may not provide every ruleset featur
 
 ## Render setup
 
-`render.yaml` defines a free Node.js web service targeting `main`, using `npm ci --include=dev && npm run build`, `npm start`, and `/health`.
+`render.yaml` defines a free Node.js web service targeting `main`, with automatic deploys only after CI checks pass, using `npm ci --include=dev && npm run build`, `npm start`, and `/ready`.
 
-One-time dashboard setup:
+One-time dashboard setup or verification:
 
 1. Create or sign into a Render account.
 2. Create a free Blueprint or Web Service from this repository.
@@ -174,7 +183,9 @@ One-time dashboard setup:
 4. Set `CLIENT_ORIGIN` to the deployed frontend origin.
 5. Confirm the service uses Node.js 24.
 6. Keep `PORT` supplied by Render.
-7. Configure GitHub deployment integration and verify CI must pass before Render deployment.
+7. Verify auto-deploy is set to deploy only after CI checks pass.
+8. Set `MONGODB_URI` as a protected Render environment secret; do not enter it into `render.yaml`.
+9. Verify the database environment values and `/ready` health-check path.
 
 Do not commit production secrets or set `PORT` in source configuration. `NODE_ENV`, `SERVICE_NAME`, `LOG_LEVEL`, and `NODE_VERSION` are defined in `render.yaml`; `CLIENT_ORIGIN` must be supplied by Render.
 
