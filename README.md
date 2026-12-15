@@ -155,16 +155,20 @@ The production entry point is `dist/server.js`.
 GET /health
 ```
 
-Returns process liveness information and HTTP 200. A separate readiness endpoint will be added after database or dependency integration.
+Returns process liveness information and HTTP 200. `/ready` reports MongoDB readiness.
 
 ## Production endpoints
 
 - Health: https://ai-service-lzm9.onrender.com/health
+- Readiness: https://ai-service-lzm9.onrender.com/ready
 - Deployment metadata: https://ai-service-lzm9.onrender.com/version
 
 The `/version` response contains the service name, package application version, deployed commit SHA when available, and runtime environment. It never exposes environment variables or secrets.
 
 Render cold starts may temporarily delay the first response. Production verification compares the merge commit returned by `/version` with the merge commit on `main`.
+The independent `/ready` endpoint returns HTTP 200 only when MongoDB is reachable and HTTP 503 during startup, shutdown, or database failure.
+
+The Render Blueprint uses `/ready` as its deployment health check because MongoDB is required for application traffic. The live Render setting must be confirmed after the next Blueprint sync/deployment.
 
 ## Future roadmap
 
@@ -174,3 +178,17 @@ Render cold starts may temporarily delay the first response. Production verifica
 4. RAG-based Customer Support Chatbot
 
 These phases require separate implementation and may include database, authentication, and free-tier LLM integration.
+
+## MongoDB persistence
+
+MongoDB is optional for local development but required for `NODE_ENV=production`. The service uses the independent `ai_service_db` logical database and a dedicated Mongoose connection pool.
+
+Configured variables:
+
+- `MONGODB_URI`
+- `MONGODB_DB_NAME`
+- `MONGODB_MAX_POOL_SIZE`
+- `MONGODB_MIN_POOL_SIZE`
+- `MONGODB_SERVER_SELECTION_TIMEOUT_MS`
+
+See [docs/database.md](./docs/database.md).

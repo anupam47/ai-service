@@ -1,8 +1,72 @@
 import request from 'supertest';
-import { describe, expect, it } from 'vitest';
+import { MongoMemoryServer } from 'mongodb-memory-server';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { app } from '../../src/app.js';
+import { closeDatabase, connectDatabase } from '../../src/config/database.js';
+import { markAcceptingTraffic, markNotAcceptingTraffic } from '../../src/shared/runtime-state.js';
+
+let mongo: MongoMemoryServer | null = null;
+
+beforeAll(async () => {
+  mongo = await MongoMemoryServer.create({
+    binary: { version: '7.0.14' },
+  });
+  await connectDatabase(mongo.getUri());
+  markAcceptingTraffic();
+});
+
+afterAll(async () => {
+  markNotAcceptingTraffic();
+  await closeDatabase();
+  await mongo?.stop();
+});
 
 describe('application foundation', () => {
+  it('returns readiness 200 when MongoDB is reachable', async () => {
+    markAcceptingTraffic();
+    const response = await request(app).get('/ready');
+
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual({
+      success: true,
+      service: 'ai-service',
+      status: 'ready',
+      dependencies: {
+        mongodb: 'connected',
+      },
+    });
+  });
+
+  it('keeps liveness independent from MongoDB readiness', async () => {
+    markNotAcceptingTraffic();
+    const health = await request(app).get('/health');
+    const ready = await request(app).get('/ready');
+
+    markAcceptingTraffic();
+    expect(health.status).toBe(200);
+    expect(ready.status).toBe(503);
+  });
+
+  it('returns not ready when the MongoDB connection is disconnected', async () => {
+    await closeDatabase();
+    markAcceptingTraffic();
+
+    const response = await request(app).get('/ready');
+    expect(response.status).toBe(503);
+    expect(response.body).toEqual({
+      success: false,
+      service: 'ai-service',
+      status: 'not_ready',
+      dependencies: {
+        mongodb: 'disconnected',
+      },
+    });
+
+    if (!mongo) {
+      throw new Error('MongoDB test server is unavailable');
+    }
+    await connectDatabase(mongo.getUri());
+  });
   it('returns deployment metadata with no fabricated commit', async () => {
     const response = await request(app).get('/version');
 

@@ -62,3 +62,11 @@ export function classifyDeployment(versionResponse, healthStatus, expectedCommit
 export function isFastForwardEligible(baseCommit, targetCommit, containsTarget) {
   return Boolean(baseCommit && targetCommit && containsTarget);
 }
+
+export function isPastDeadline(deadline, now = Date.now()) {
+  return now >= deadline;
+}
+
+export function shouldResumeRelease(args) {
+  return args.includes('--resume-pr');
+}

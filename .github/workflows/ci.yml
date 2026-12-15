@@ -23,6 +23,17 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
+    services:
+      mongodb:
+        image: mongo:7.0
+        ports:
+          - 27017:27017
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.runCommand({ ping: 1 }).ok'"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 12
+
     steps:
       - name: Checkout source
         uses: actions/checkout@v5
@@ -58,6 +69,11 @@ jobs:
           SERVICE_NAME: ai-service
           CLIENT_ORIGIN: http://localhost:8379
           LOG_LEVEL: silent
+          MONGODB_URI: mongodb://127.0.0.1:27017
+          MONGODB_DB_NAME: ai_service_db_test
+          MONGODB_MAX_POOL_SIZE: '10'
+          MONGODB_MIN_POOL_SIZE: '0'
+          MONGODB_SERVER_SELECTION_TIMEOUT_MS: '10000'
         run: |
           set -euo pipefail
           npm start &
@@ -96,6 +112,15 @@ jobs:
             const response = JSON.parse(fs.readFileSync("/tmp/ai-service-version.json", "utf8"));
             if (response.service !== "ai-service" || typeof response.version !== "string" || typeof response.environment !== "string") {
               throw new Error("Unexpected version response");
+            }
+          '
+
+          curl --fail --silent --show-error http://127.0.0.1:5001/ready > /tmp/ai-service-ready.json
+          node -e '
+            const fs = require("node:fs");
+            const response = JSON.parse(fs.readFileSync("/tmp/ai-service-ready.json", "utf8"));
+            if (response.success !== true || response.status !== "ready" || response.dependencies?.mongodb !== "connected") {
+              throw new Error("Unexpected readiness response");
             }
           '
 
