@@ -136,6 +136,8 @@ npm run release:dev -- "feat: implement feature"
 
 The release script requires GitHub CLI authentication and a configured `origin` remote. It does not authenticate automatically or bypass GitHub checks.
 
+The public repository is https://github.com/anupam47/ai-service. `main` currently requires pull requests and the `quality-gate` status check. Native auto-merge and merge commits are enabled, while squash and rebase merges are disabled. Render deployment is not configured yet.
+
 See [docs/ci-cd.md](./docs/ci-cd.md) for complete branch, GitHub, Render, recovery, and troubleshooting procedures.
 
 ## Production build

@@ -130,6 +130,42 @@ if (remoteDevelopExists.status === 0) {
   }
 }
 
+const remoteMainExists = spawnSync(
+  'git',
+  ['rev-parse', '--verify', '--quiet', 'refs/remotes/origin/main'],
+  { stdio: 'ignore' },
+);
+
+if (remoteMainExists.status === 0) {
+  const mainDivergence = output('git', [
+    'rev-list',
+    '--left-right',
+    '--count',
+    'develop...origin/main',
+  ])
+    .split(/\s+/)
+    .map((value) => Number(value));
+  const developOnly = mainDivergence[0] ?? 0;
+  const mainOnly = mainDivergence[1] ?? 0;
+
+  if (mainOnly > 0) {
+    console.error(
+      `develop is behind origin/main by ${mainOnly} commit(s), or the branches have diverged.`,
+    );
+    console.error(
+      'Safely synchronize before releasing: git switch develop && git merge origin/main',
+    );
+    console.error(
+      'Resolve conflicts manually, run validation, and push develop without rewriting history.',
+    );
+    process.exit(1);
+  }
+
+  if (developOnly === 0 && mainOnly === 0) {
+    console.log('develop and origin/main are synchronized.');
+  }
+}
+
 console.log('\nPending changes:');
 run('git', ['status', '--short', '--branch']);
 
