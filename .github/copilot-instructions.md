@@ -27,3 +27,5 @@
 - Native auto-merge may only be enabled after required status checks pass.
 - Do not direct-push to `main`, force-push, delete shared branches, or bypass branch protection.
 - Synchronize `develop` with `main` using a normal merge after a release merge commit; do not rebase or rewrite shared history.
+- A release is not complete until its exact merge commit passes main CI and production `/version` plus `/health` are verified.
+- `/version` must expose only service identity, package version, non-sensitive commit metadata, and runtime environment.

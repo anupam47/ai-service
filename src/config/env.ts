@@ -7,6 +7,8 @@ const envSchema = z.object({
   SERVICE_NAME: z.string().trim().min(1).default('ai-service'),
   CLIENT_ORIGIN: z.url(),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
+  APP_COMMIT_SHA: z.string().trim().min(7).optional(),
+  RENDER_GIT_COMMIT: z.string().trim().min(7).optional(),
 });
 
 const parsed = envSchema.safeParse(process.env);
@@ -21,4 +23,6 @@ if (!parsed.success) {
 }
 
 export const env = parsed.data;
+export const deploymentCommitSha =
+  parsed.data.APP_COMMIT_SHA ?? parsed.data.RENDER_GIT_COMMIT ?? null;
 export type Environment = typeof env;

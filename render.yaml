@@ -1,5 +1,3 @@
-specVersion: '1'
-
 services:
   - type: web
     name: ai-service

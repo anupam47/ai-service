@@ -19,6 +19,41 @@ The following GitHub settings are currently configured:
 
 Render deployment is not configured or verified in this phase.
 
+## Automated release lifecycle
+
+Run future releases with Node.js 24:
+
+```bash
+nvm use 24
+npm run release:dev -- "feat: implement feature"
+```
+
+The release script:
+
+1. Verifies Git, GitHub CLI, branch, remote, and branch synchronization.
+2. Requests staging confirmation.
+3. Runs formatting, lint, type checking, tests, and build.
+4. Rejects sensitive or generated staged files.
+5. Creates one commit, pushes `develop`, and creates or reuses the develop-to-main PR.
+6. Requests native merge-commit auto-merge.
+7. Polls the PR until it merges, fails, conflicts, or closes.
+8. Waits for the exact merge commit's `quality-gate` workflow on `main`.
+9. Polls https://ai-service-lzm9.onrender.com/version until it reports the merge commit and `/health` is healthy.
+10. Fast-forwards `main` and `develop`, pushes synchronized `develop`, and leaves the working branch on `develop`.
+
+Render cold starts and temporary HTTP failures are handled by bounded retries. No Render API key or deploy hook is required.
+
+## Deployment metadata
+
+`GET /version` is public and returns only:
+
+- `service`
+- application package `version`
+- deployed `commit` SHA, or `null`
+- `environment`
+
+The commit source is `APP_COMMIT_SHA`, then Render's `RENDER_GIT_COMMIT`. Unavailable commit metadata is returned as `null`; it is never guessed.
+
 ## Branching strategy
 
 - `main` is the stable production branch.

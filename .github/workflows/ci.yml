@@ -25,10 +25,10 @@ jobs:
 
     steps:
       - name: Checkout source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Setup Node.js 24
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: 24
           cache: npm
@@ -87,6 +87,15 @@ jobs:
             const response = JSON.parse(fs.readFileSync("/tmp/ai-service-health.json", "utf8"));
             if (response.success !== true || response.service !== "ai-service" || response.status !== "healthy") {
               throw new Error("Unexpected health response");
+            }
+          '
+
+          curl --fail --silent --show-error http://127.0.0.1:5001/version > /tmp/ai-service-version.json
+          node -e '
+            const fs = require("node:fs");
+            const response = JSON.parse(fs.readFileSync("/tmp/ai-service-version.json", "utf8"));
+            if (response.service !== "ai-service" || typeof response.version !== "string" || typeof response.environment !== "string") {
+              throw new Error("Unexpected version response");
             }
           '
 
