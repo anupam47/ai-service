@@ -1,0 +1,20 @@
+specVersion: '1'
+
+services:
+  - type: web
+    name: ai-service
+    runtime: node
+    plan: free
+    branch: main
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: SERVICE_NAME
+        value: ai-service
+      - key: LOG_LEVEL
+        value: info
+      - key: NODE_VERSION
+        value: '24'

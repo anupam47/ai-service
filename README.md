@@ -1,0 +1,165 @@
+# AI Service
+
+Independent Node.js and TypeScript microservice foundation for the AI features of an existing MERN RBAC e-commerce application.
+
+## Project objectives
+
+- Provide a secure, observable Express 5 service foundation.
+- Support future AI features with feature-based modular architecture.
+- Keep authentication, persistence, and LLM providers isolated behind future integration boundaries.
+- Do not modify or access the existing Taans backend or frontend.
+
+## Technology stack
+
+- Node.js 24 LTS (recommended)
+- TypeScript and NodeNext/ESM
+- Express 5
+- Zod
+- Pino and Pino HTTP
+- Pino Pretty for development
+- Helmet and CORS
+- npm, TSX, ESLint, and Prettier
+
+## Architecture
+
+The service uses feature-based modular architecture. Feature code belongs under `src/modules/<feature>` and is separated into routes, controllers, services, repositories, schemas, types, models, and provider-neutral prompt definitions as those responsibilities become necessary.
+
+Global concerns live under `src/config`, `src/routes`, and `src/shared`. External systems live under `src/integrations`.
+
+### Implemented structure
+
+```text
+ai-service/
+├── src/
+│   ├── config/
+│   │   └── env.ts
+│   ├── routes/
+│   │   ├── index.ts
+│   │   └── health.routes.ts
+│   ├── shared/
+│   │   └── logger/
+│   │       └── logger.ts
+│   ├── app.ts
+│   └── server.ts
+├── tests/
+│   ├── unit/
+│   └── integration/
+├── .github/
+│   └── copilot-instructions.md
+├── .env
+├── .env.example
+├── package.json
+├── package-lock.json
+├── tsconfig.json
+└── README.md
+```
+
+### Planned structure
+
+```text
+src/
+├── modules/
+│   └── interview/
+│       ├── interview.routes.ts
+│       ├── interview.controller.ts
+│       ├── interview.service.ts
+│       ├── interview.repository.ts
+│       ├── interview.model.ts
+│       ├── interview.schema.ts
+│       ├── interview.types.ts
+│       └── interview.prompts.ts
+└── integrations/
+    ├── auth/
+    │   └── auth.client.ts
+    └── llm/
+        ├── llm.interface.ts
+        ├── llm.types.ts
+        ├── llm.service.ts
+        └── providers/
+            └── gemini.provider.ts
+```
+
+These folders are planned only. This foundation intentionally does not implement interview APIs, business logic, database access, authentication, or LLM providers.
+
+## Prerequisites
+
+- Node.js 24 LTS recommended
+- npm
+
+## Installation
+
+```bash
+npm install
+cp .env.example .env
+```
+
+## Environment configuration
+
+The application validates required environment variables at startup.
+
+| Variable        | Description                                    | Default       |
+| --------------- | ---------------------------------------------- | ------------- |
+| `NODE_ENV`      | `development`, `test`, or `production`         | `development` |
+| `PORT`          | HTTP listening port                            | `5001`        |
+| `SERVICE_NAME`  | Service name used in logs and health responses | `ai-service`  |
+| `CLIENT_ORIGIN` | Allowed CORS origin                            | Required      |
+| `LOG_LEVEL`     | Pino log level                                 | `info`        |
+
+Invalid configuration fails startup. Never commit `.env` or real secrets.
+
+## Development commands
+
+```bash
+npm run dev
+npm run typecheck
+npm run lint
+npm run lint:fix
+npm run format
+npm run format:check
+npm test
+npm run test:watch
+npm run test:coverage
+```
+
+## CI/CD
+
+The repository uses `main` as the stable production branch and `develop` as the active development branch. Feature and fix work should use `feature/*` and `fix/*` branches, then merge into `develop` through normal pull requests.
+
+Production changes enter `main` only through a pull request. GitHub Actions runs the `quality-gate` status check on pushes and pull requests, and the release script enables native merge-commit auto-merge after creating or reusing the PR.
+
+Dry-run a release without committing or pushing:
+
+```bash
+npm run release:dev -- "feat: implement feature" --dry-run
+npm run release:dev -- "feat: implement feature"
+```
+
+The release script requires GitHub CLI authentication and a configured `origin` remote. It does not authenticate automatically or bypass GitHub checks.
+
+See [docs/ci-cd.md](./docs/ci-cd.md) for complete branch, GitHub, Render, recovery, and troubleshooting procedures.
+
+## Production build
+
+```bash
+npm run build
+npm start
+```
+
+The production entry point is `dist/server.js`.
+
+## Health check
+
+```http
+GET /health
+```
+
+Returns process liveness information and HTTP 200. A separate readiness endpoint will be added after database or dependency integration.
+
+## Future roadmap
+
+1. AI Interview Coach
+2. AI Product Description Generation
+3. Business Analytics Insights
+4. RAG-based Customer Support Chatbot
+
+These phases require separate implementation and may include database, authentication, and free-tier LLM integration.

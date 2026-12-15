@@ -1,0 +1,69 @@
+import request from 'supertest';
+import { describe, expect, it } from 'vitest';
+import { app } from '../../src/app.js';
+
+describe('application foundation', () => {
+  it('returns a healthy process liveness response', async () => {
+    const response = await request(app).get('/health');
+
+    expect(response.status).toBe(200);
+    expect(response.body).toMatchObject({
+      success: true,
+      service: 'ai-service',
+      status: 'healthy',
+    });
+    expect(response.body).toHaveProperty('uptime');
+    expect(response.body).toHaveProperty('timestamp');
+  });
+
+  it('returns a structured response for unknown routes', async () => {
+    const response = await request(app).get('/does-not-exist');
+
+    expect(response.status).toBe(404);
+    expect(response.body).toEqual({
+      success: false,
+      error: {
+        code: 'NOT_FOUND',
+        message: 'Route not found',
+      },
+    });
+  });
+
+  it('includes security headers', async () => {
+    const response = await request(app).get('/health');
+
+    expect(response.headers['x-content-type-options']).toBe('nosniff');
+    expect(response.headers['x-frame-options']).toBeDefined();
+    expect(response.headers['content-security-policy']).toBeDefined();
+  });
+
+  it('returns a safe client error for invalid JSON', async () => {
+    const response = await request(app)
+      .post('/health')
+      .set('Content-Type', 'application/json')
+      .send('{"invalid":');
+
+    expect(response.status).toBe(400);
+    expect(response.body).toEqual({
+      success: false,
+      error: {
+        code: 'INVALID_JSON',
+        message: 'Request body contains invalid JSON',
+      },
+    });
+  });
+
+  it('allows the configured CORS origin', async () => {
+    const response = await request(app).get('/health').set('Origin', 'http://localhost:8379');
+
+    expect(response.status).toBe(200);
+    expect(response.headers['access-control-allow-origin']).toBe('http://localhost:8379');
+  });
+
+  it('rejects an unconfigured CORS origin', async () => {
+    const response = await request(app).get('/health').set('Origin', 'https://unapproved.example');
+
+    expect(response.status).toBe(200);
+    expect(response.headers['access-control-allow-origin']).toBeUndefined();
+  });
+});

@@ -1,0 +1,24 @@
+# AI Service Development Guidelines
+
+- Follow feature-based modular architecture. Keep feature code inside `src/modules/<feature>`, not in global layers.
+- Use strict TypeScript, ES modules, and `.js` extensions for local ESM imports.
+- Keep controllers transport-focused, services responsible for business orchestration, repositories responsible for persistence boundaries, and integrations responsible for external providers.
+- Keep Express configuration in `src/app.ts` and HTTP server lifecycle in `src/server.ts`.
+- Access configuration only through `src/config/env.ts`. Never read `process.env` outside the environment module.
+- Use Zod for environment and future external data validation. Validate future AI-generated structured responses before use.
+- Use the centralized Pino logger. Never use `console.log` for application logging and never log secrets or request bodies.
+- Keep the service independent. Do not access the existing Taans backend database or implement authentication directly in this phase.
+- Reuse existing authentication and RBAC only through a future `src/integrations/auth` client.
+- Keep provider-specific LLM implementation under `src/integrations/llm/providers`; business modules must depend on provider-neutral interfaces.
+- Prefer free-tier AI services. Do not add paid integrations or commit API keys.
+- Avoid unnecessary dependencies and premature abstractions.
+- Implement only the phase explicitly requested. Do not add databases, queues, Docker, LLM SDKs, authentication, or interview APIs unless requested.
+- Run `npm run format:check`, `npm run lint`, `npm run typecheck`, and `npm run build` after changes.
+- Run the full automated test suite before every commit and release.
+- Future development phases must pass local validation before using the release script.
+- Never push application changes directly to `main`; use a PR from `develop` and the CI quality gate.
+- Never force-push, bypass required checks, weaken branch protection, or enable paid services.
+- Use Node.js 24 consistently in local, GitHub Actions, and Render environments.
+- Do not commit `.env`, credentials, private keys, or ignored build artifacts.
+- Use GitHub CLI through `scripts/release-dev.mjs` for authenticated releases; do not use the default GitHub Actions token for release automation.
+- Verify external repository, branch protection, auto-merge, and Render settings before claiming deployment automation is operational.

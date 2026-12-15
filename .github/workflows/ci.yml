@@ -1,0 +1,97 @@
+name: CI Quality Gate
+
+on:
+  push:
+    branches:
+      - develop
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality-gate:
+    name: quality-gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Check formatting
+        run: npm run format:check
+
+      - name: Run ESLint
+        run: npm run lint
+
+      - name: Run type checking
+        run: npm run typecheck
+
+      - name: Run tests
+        run: npm test
+
+      - name: Build production output
+        run: npm run build
+
+      - name: Start compiled application and verify HTTP behavior
+        env:
+          NODE_ENV: production
+          PORT: '5001'
+          SERVICE_NAME: ai-service
+          CLIENT_ORIGIN: http://localhost:8379
+          LOG_LEVEL: silent
+        run: |
+          set -euo pipefail
+          npm start &
+          server_pid=$!
+
+          cleanup() {
+            if kill -0 "$server_pid" 2>/dev/null; then
+              kill "$server_pid"
+              wait "$server_pid" 2>/dev/null || true
+            fi
+          }
+          trap cleanup EXIT
+
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent --show-error http://127.0.0.1:5001/health > /tmp/ai-service-health.json; then
+              break
+            fi
+            if [ "$attempt" -eq 30 ]; then
+              echo "Health endpoint did not become ready"
+              exit 1
+            fi
+            sleep 1
+          done
+
+          node -e '
+            const fs = require("node:fs");
+            const response = JSON.parse(fs.readFileSync("/tmp/ai-service-health.json", "utf8"));
+            if (response.success !== true || response.service !== "ai-service" || response.status !== "healthy") {
+              throw new Error("Unexpected health response");
+            }
+          '
+
+          health_status=$(curl --silent --output /dev/null --write-out "%{http_code}" http://127.0.0.1:5001/health)
+          unknown_status=$(curl --silent --output /dev/null --write-out "%{http_code}" http://127.0.0.1:5001/not-a-route)
+
+          test "$health_status" = "200"
+          test "$unknown_status" = "404"
