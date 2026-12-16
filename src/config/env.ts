@@ -10,8 +10,35 @@ export const envSchema = z
     LOG_LEVEL: z
       .enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'])
       .default('info'),
+
+    // Centralized Authentication Service
+    AUTH_SERVICE_BASE_URL: z
+      .url()
+      .default('https://taans.onrender.com/api/v1')
+      .refine((value) => {
+        try {
+          const url = new URL(value);
+
+          return (
+            (url.protocol === 'https:' ||
+              (url.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(url.hostname))) &&
+            !url.username &&
+            !url.password &&
+            !url.search &&
+            !url.hash
+          );
+        } catch {
+          return false;
+        }
+      }, 'Invalid authentication service URL'),
+
+    AUTH_SERVICE_TIMEOUT_MS: z.coerce.number().int().min(1000).max(30000).default(10000),
+
+    // Deployment Configuration
     APP_COMMIT_SHA: z.string().trim().min(7).optional(),
     RENDER_GIT_COMMIT: z.string().trim().min(7).optional(),
+
+    // MongoDB Configuration
     MONGODB_URI: z
       .string()
       .trim()
@@ -38,6 +65,7 @@ export const envSchema = z
         message: 'MONGODB_URI is required in production',
       });
     }
+
     if (value.MONGODB_MIN_POOL_SIZE > value.MONGODB_MAX_POOL_SIZE) {
       context.addIssue({
         code: 'custom',
@@ -59,6 +87,8 @@ if (!parsed.success) {
 }
 
 export const env = parsed.data;
+
 export const deploymentCommitSha =
   parsed.data.APP_COMMIT_SHA ?? parsed.data.RENDER_GIT_COMMIT ?? null;
+
 export type Environment = typeof env;
