@@ -1,15 +1,10 @@
 import type { RequestHandler } from 'express';
+import { AppError } from '../errors/app-error.js';
 
 export function authorizePermissions(...requiredPermissions: string[]): RequestHandler {
-  return (request, response, next): void => {
+  return (request, _response, next): void => {
     if (!request.auth) {
-      response.status(401).json({
-        success: false,
-        error: {
-          code: 'AUTH_REQUIRED',
-          message: 'Authentication is required',
-        },
-      });
+      next(new AppError('AUTH_REQUIRED', 401, 'Authentication is required'));
       return;
     }
 
@@ -20,13 +15,7 @@ export function authorizePermissions(...requiredPermissions: string[]): RequestH
       requiredPermissions.every((permission) => userPermissions.has(permission));
 
     if (!hasPermissions) {
-      response.status(403).json({
-        success: false,
-        error: {
-          code: 'AUTH_PERMISSION_FORBIDDEN',
-          message: 'Insufficient permissions',
-        },
-      });
+      next(new AppError('AUTH_PERMISSION_FORBIDDEN', 403, 'Insufficient permissions'));
       return;
     }
 

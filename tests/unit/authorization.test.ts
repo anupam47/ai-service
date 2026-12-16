@@ -6,6 +6,7 @@ import { authorizeRoles } from '../../src/shared/middlewares/authorize-roles.mid
 import { authorizePermissions } from '../../src/shared/middlewares/authorize-permissions.middleware.js';
 import { assertOwnership, OwnershipError } from '../../src/shared/utils/ownership.js';
 import type { AuthContext } from '../../src/integrations/auth/auth.types.js';
+import { errorHandler } from '../../src/shared/middlewares/error-handler.middleware.js';
 
 const userId = '507f1f77bcf86cd799439011';
 const anotherUserId = '507f1f77bcf86cd799439012';
@@ -45,6 +46,8 @@ function createTestApp(context?: AuthContext) {
   app.get('/empty-permissions', authorizePermissions(), (_req, res) => {
     res.status(200).json({ success: true });
   });
+
+  app.use(errorHandler);
 
   return app;
 }

@@ -34,6 +34,16 @@ export const envSchema = z
 
     AUTH_SERVICE_TIMEOUT_MS: z.coerce.number().int().min(1000).max(30000).default(10000),
 
+    // API Rate Limiting
+    API_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().min(1000).max(86400000).default(60000),
+
+    API_RATE_LIMIT_MAX: z.coerce.number().int().min(1).max(10000).default(100),
+
+    // AI Generation Rate Limiting
+    AI_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().min(1000).max(86400000).default(60000),
+
+    AI_RATE_LIMIT_MAX: z.coerce.number().int().min(1).max(1000).default(10),
+
     // Deployment Configuration
     APP_COMMIT_SHA: z.string().trim().min(7).optional(),
     RENDER_GIT_COMMIT: z.string().trim().min(7).optional(),
