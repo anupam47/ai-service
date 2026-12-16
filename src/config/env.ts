@@ -50,7 +50,7 @@ export const envSchema = z
     AI_RATE_LIMIT_MAX: z.coerce.number().int().min(1).max(1000).default(10),
 
     // Google Gemini Configuration
-
+    LLM_PROVIDER: z.enum(['gemini']).default('gemini'),
     GEMINI_API_KEY: z
       .string()
       .trim()

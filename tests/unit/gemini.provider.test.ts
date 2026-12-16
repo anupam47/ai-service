@@ -64,6 +64,7 @@ describe('Gemini generation provider', () => {
 
     expect(result).toEqual({
       text: 'Explain React hooks.',
+      provider: 'gemini',
       model: 'gemini-3.5-flash-lite',
       usage: {
         inputTokens: 20,

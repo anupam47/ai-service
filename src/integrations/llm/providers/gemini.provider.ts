@@ -1,28 +1,16 @@
 import { env } from '../../../config/env.js';
 import { AppError } from '../../../shared/errors/app-error.js';
 
+import type { LLMProvider } from '../llm.interface.js';
+import type { LLMGenerationOptions, LLMGenerationResult } from '../llm.types.js';
+
 import { getGeminiClient } from './gemini.client.js';
 import { mapGeminiError } from './gemini.errors.js';
 import { estimateInputTokens, reserveGeminiQuota } from './gemini-quota.service.js';
 
-export interface GeminiGenerationOptions {
-  prompt: string;
-  systemInstruction?: string;
-}
-
-export interface GeminiGenerationResult {
-  text: string;
-  model: string;
-  usage: {
-    inputTokens: number | null;
-    outputTokens: number | null;
-    totalTokens: number | null;
-  };
-}
-
 export async function generateGeminiText(
-  options: GeminiGenerationOptions,
-): Promise<GeminiGenerationResult> {
+  options: LLMGenerationOptions,
+): Promise<LLMGenerationResult> {
   const prompt = options.prompt.trim();
 
   if (!prompt) {
@@ -61,6 +49,7 @@ export async function generateGeminiText(
 
     return {
       text,
+      provider: 'gemini',
       model: env.GEMINI_MODEL,
       usage: {
         inputTokens: response.usageMetadata?.promptTokenCount ?? null,
@@ -72,3 +61,8 @@ export async function generateGeminiText(
     throw mapGeminiError(error);
   }
 }
+
+export const geminiProvider: LLMProvider = {
+  name: 'gemini',
+  generateText: generateGeminiText,
+};
