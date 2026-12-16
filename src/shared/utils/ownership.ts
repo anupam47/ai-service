@@ -1,10 +1,8 @@
-export class OwnershipError extends Error {
-  public readonly code = 'RESOURCE_ACCESS_FORBIDDEN';
-  public readonly statusCode = 403;
+import { AppError } from '../errors/app-error.js';
 
+export class OwnershipError extends AppError {
   constructor() {
-    super('You do not have access to this resource');
-    this.name = 'OwnershipError';
+    super('RESOURCE_ACCESS_FORBIDDEN', 403, 'You do not have access to this resource');
   }
 }
 

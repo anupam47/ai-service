@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { authenticate } from '../../src/shared/middlewares/authenticate.middleware.js';
 import { validateAccessToken } from '../../src/integrations/auth/auth.client.js';
 import { AuthClientError } from '../../src/integrations/auth/auth.types.js';
+import { errorHandler } from '../../src/shared/middlewares/error-handler.middleware.js';
 
 vi.mock('../../src/integrations/auth/auth.client.js', () => ({
   validateAccessToken: vi.fn(),
@@ -34,6 +35,8 @@ app.get('/public', (_req, res) => {
     success: true,
   });
 });
+
+app.use(errorHandler);
 
 beforeEach(() => {
   vi.resetAllMocks();

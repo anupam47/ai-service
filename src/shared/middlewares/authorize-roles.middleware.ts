@@ -1,26 +1,15 @@
 import type { RequestHandler } from 'express';
+import { AppError } from '../errors/app-error.js';
 
 export function authorizeRoles(...allowedRoles: string[]): RequestHandler {
-  return (request, response, next): void => {
+  return (request, _response, next): void => {
     if (!request.auth) {
-      response.status(401).json({
-        success: false,
-        error: {
-          code: 'AUTH_REQUIRED',
-          message: 'Authentication is required',
-        },
-      });
+      next(new AppError('AUTH_REQUIRED', 401, 'Authentication is required'));
       return;
     }
 
     if (!allowedRoles.includes(request.auth.role)) {
-      response.status(403).json({
-        success: false,
-        error: {
-          code: 'AUTH_ROLE_FORBIDDEN',
-          message: 'Insufficient role privileges',
-        },
-      });
+      next(new AppError('AUTH_ROLE_FORBIDDEN', 403, 'Insufficient role privileges'));
       return;
     }
 

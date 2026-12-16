@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { AppError } from '../../shared/errors/app-error.js';
 
 export const authContextSchema = z.object({
   userId: z.string().regex(/^[a-fA-F0-9]{24}$/),
@@ -22,13 +23,12 @@ export type AuthClientErrorCode =
   | 'AUTH_SERVICE_TIMEOUT'
   | 'AUTH_INVALID_RESPONSE';
 
-export class AuthClientError extends Error {
+export class AuthClientError extends AppError {
   constructor(
     public readonly code: AuthClientErrorCode,
-    public readonly statusCode: number,
+    statusCode: number,
     message: string,
   ) {
-    super(message);
-    this.name = 'AuthClientError';
+    super(code, statusCode, message);
   }
 }
