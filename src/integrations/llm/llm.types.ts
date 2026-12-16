@@ -1,3 +1,5 @@
+import type { z } from 'zod';
+
 export type LLMProviderName = 'gemini';
 
 export interface LLMGenerationOptions {
@@ -13,6 +15,23 @@ export interface LLMTokenUsage {
 
 export interface LLMGenerationResult {
   text: string;
+  provider: LLMProviderName;
+  model: string;
+  usage: LLMTokenUsage;
+}
+
+export interface LLMJsonGenerationOptions extends LLMGenerationOptions {
+  responseSchema: Record<string, unknown>;
+}
+
+export interface LLMStructuredGenerationOptions<
+  TSchema extends z.ZodType,
+> extends LLMGenerationOptions {
+  schema: TSchema;
+}
+
+export interface LLMStructuredGenerationResult<TData> {
+  data: TData;
   provider: LLMProviderName;
   model: string;
   usage: LLMTokenUsage;

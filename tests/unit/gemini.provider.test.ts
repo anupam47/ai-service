@@ -32,6 +32,12 @@ vi.mock('../../src/integrations/llm/providers/gemini-quota.service.js', () => ({
   reserveGeminiQuota: mockReserveGeminiQuota,
 }));
 
+vi.mock('../../src/shared/logger/logger.js', () => ({
+  logger: {
+    warn: vi.fn(),
+  },
+}));
+
 import { generateGeminiText } from '../../src/integrations/llm/providers/gemini.provider.js';
 
 describe('Gemini generation provider', () => {

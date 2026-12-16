@@ -1,0 +1,4 @@
+export const LLM_INPUT_LIMITS = Object.freeze({
+  MAX_PROMPT_LENGTH: 30_000,
+  MAX_SYSTEM_INSTRUCTION_LENGTH: 5_000,
+});
