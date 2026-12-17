@@ -285,7 +285,7 @@ export async function findInterviewSessions(
 
 export async function findActiveInterviewSessions(
   userId: string,
-  limit = PAGINATION.DEFAULT_LIMIT,
+  limit: number = PAGINATION.DEFAULT_LIMIT,
 ): Promise<InterviewSessionDocument[]> {
   validatePagination(1, limit);
 
