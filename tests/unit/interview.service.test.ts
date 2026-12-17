@@ -37,6 +37,7 @@ import type { InterviewSessionDocument } from '../../src/modules/interview/inter
 
 const mocks = vi.hoisted(() => ({
   generateInterviewQuestion: vi.fn(),
+  generateAdaptiveInterviewQuestion: vi.fn(),
   evaluateInterviewAnswer: vi.fn(),
   createInterviewSession: vi.fn(),
   findInterviewSessionById: vi.fn(),
@@ -51,6 +52,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('../../src/modules/interview/interview.generation.js', () => ({
   generateInterviewQuestion: mocks.generateInterviewQuestion,
+  generateAdaptiveInterviewQuestion: mocks.generateAdaptiveInterviewQuestion,
   evaluateInterviewAnswer: mocks.evaluateInterviewAnswer,
 }));
 
@@ -371,6 +373,7 @@ describe('getInterview', () => {
     await getInterview(sessionInput);
 
     expect(mocks.generateInterviewQuestion).not.toHaveBeenCalled();
+    expect(mocks.generateAdaptiveInterviewQuestion).not.toHaveBeenCalled();
 
     expect(mocks.evaluateInterviewAnswer).not.toHaveBeenCalled();
   });
@@ -688,6 +691,7 @@ describe('skipInterviewQuestion', () => {
     expect(result.progress.skippedQuestions).toBe(1);
 
     expect(mocks.generateInterviewQuestion).not.toHaveBeenCalled();
+    expect(mocks.generateAdaptiveInterviewQuestion).not.toHaveBeenCalled();
 
     expect(mocks.evaluateInterviewAnswer).not.toHaveBeenCalled();
   });
@@ -718,6 +722,11 @@ describe('generateNextInterviewQuestion', () => {
       data: nextQuestion,
     });
 
+    mocks.generateAdaptiveInterviewQuestion.mockResolvedValue({
+      ...providerMetadata,
+      data: nextQuestion,
+    });
+
     mocks.appendInterviewQuestion.mockResolvedValue(
       createSession({
         currentQuestionIndex: 1,
@@ -734,13 +743,110 @@ describe('generateNextInterviewQuestion', () => {
     );
   });
 
-  it('passes previous questions to AI generation', async () => {
+  it('uses adaptive generation after an evaluated answer', async () => {
     await generateNextInterviewQuestion(nextInput);
 
-    expect(mocks.generateInterviewQuestion).toHaveBeenCalledExactlyOnceWith({
-      ...context,
-      previousQuestions: [validQuestion.question],
+    expect(mocks.generateAdaptiveInterviewQuestion.mock.calls).toMatchObject([
+      [
+        {
+          ...context,
+          previousQuestions: [validQuestion.question],
+          previousQuestion: validQuestion.question,
+          previousScore: 8,
+          weakTopics: [],
+        },
+      ],
+    ]);
+
+    expect(mocks.generateInterviewQuestion).not.toHaveBeenCalled();
+  });
+
+  it.each([0, 2])('focuses adaptive generation on a weak topic at score %i', async (score) => {
+    mocks.findInterviewSessionById.mockResolvedValue(
+      createSession({
+        questions: [
+          {
+            ...createAnsweredQuestion(),
+            evaluation: {
+              ...validEvaluation,
+              score,
+              strengths: score === 0 ? [] : [...validEvaluation.strengths],
+            },
+          },
+        ],
+      }),
+    );
+
+    await generateNextInterviewQuestion(nextInput);
+
+    expect(mocks.generateAdaptiveInterviewQuestion.mock.calls).toMatchObject([
+      [
+        {
+          ...context,
+          previousQuestions: [validQuestion.question],
+          previousQuestion: validQuestion.question,
+          previousScore: score,
+          weakTopics: [validQuestion.topic],
+          focusTopic: validQuestion.topic,
+        },
+      ],
+    ]);
+
+    expect(mocks.generateInterviewQuestion).not.toHaveBeenCalled();
+  });
+
+  it('uses the latest evaluated answer even after a skipped question', async () => {
+    const answered = createAnsweredQuestion();
+    const skipped: InterviewQuestionDocument = {
+      ...createSkippedQuestion(),
+      _id: new Types.ObjectId(nextQuestionId),
+      questionNumber: 2,
+      question: 'Explain how React schedules effects.',
+    };
+
+    mocks.findInterviewSessionById.mockResolvedValue(
+      createSession({
+        currentQuestionIndex: 1,
+        questions: [answered, skipped],
+      }),
+    );
+
+    mocks.appendInterviewQuestion.mockResolvedValue(
+      createSession({
+        currentQuestionIndex: 2,
+        questions: [
+          answered,
+          skipped,
+          {
+            ...createPendingQuestion(),
+            ...nextQuestion,
+            _id: new Types.ObjectId(otherQuestionId),
+            questionNumber: 3,
+          },
+        ],
+      }),
+    );
+
+    const result = await generateNextInterviewQuestion({
+      ...nextInput,
+      previousQuestionId: nextQuestionId,
     });
+
+    expect(mocks.generateAdaptiveInterviewQuestion.mock.calls).toMatchObject([
+      [
+        {
+          ...context,
+          previousQuestions: [validQuestion.question, skipped.question],
+          previousQuestion: validQuestion.question,
+          previousScore: 8,
+          weakTopics: [],
+        },
+      ],
+    ]);
+
+    expect(mocks.generateInterviewQuestion).not.toHaveBeenCalled();
+    expect(result.currentQuestionIndex).toBe(2);
+    expect(result.questions).toHaveLength(3);
   });
 
   it('persists the next question and generation metadata', async () => {
@@ -783,7 +889,11 @@ describe('generateNextInterviewQuestion', () => {
 
     await generateNextInterviewQuestion(nextInput);
 
-    expect(mocks.generateInterviewQuestion).toHaveBeenCalledTimes(1);
+    expect(mocks.generateInterviewQuestion).toHaveBeenCalledExactlyOnceWith({
+      ...context,
+      previousQuestions: [validQuestion.question],
+    });
+    expect(mocks.generateAdaptiveInterviewQuestion).not.toHaveBeenCalled();
   });
 
   it('rejects missing owned sessions before generation', async () => {
@@ -795,6 +905,7 @@ describe('generateNextInterviewQuestion', () => {
     });
 
     expect(mocks.generateInterviewQuestion).not.toHaveBeenCalled();
+    expect(mocks.generateAdaptiveInterviewQuestion).not.toHaveBeenCalled();
   });
 
   it.each(['completed', 'abandoned'] as const)(
@@ -808,6 +919,7 @@ describe('generateNextInterviewQuestion', () => {
       });
 
       expect(mocks.generateInterviewQuestion).not.toHaveBeenCalled();
+      expect(mocks.generateAdaptiveInterviewQuestion).not.toHaveBeenCalled();
     },
   );
 
@@ -823,6 +935,7 @@ describe('generateNextInterviewQuestion', () => {
     });
 
     expect(mocks.generateInterviewQuestion).not.toHaveBeenCalled();
+    expect(mocks.generateAdaptiveInterviewQuestion).not.toHaveBeenCalled();
   });
 
   it('rejects non-current previous question identifiers', async () => {
@@ -837,6 +950,7 @@ describe('generateNextInterviewQuestion', () => {
     });
 
     expect(mocks.generateInterviewQuestion).not.toHaveBeenCalled();
+    expect(mocks.generateAdaptiveInterviewQuestion).not.toHaveBeenCalled();
   });
 
   it('rejects generation while the current question is pending', async () => {
@@ -848,6 +962,7 @@ describe('generateNextInterviewQuestion', () => {
     });
 
     expect(mocks.generateInterviewQuestion).not.toHaveBeenCalled();
+    expect(mocks.generateAdaptiveInterviewQuestion).not.toHaveBeenCalled();
 
     expect(mocks.appendInterviewQuestion).not.toHaveBeenCalled();
   });
@@ -869,6 +984,7 @@ describe('generateNextInterviewQuestion', () => {
     });
 
     expect(mocks.generateInterviewQuestion).not.toHaveBeenCalled();
+    expect(mocks.generateAdaptiveInterviewQuestion).not.toHaveBeenCalled();
 
     expect(mocks.appendInterviewQuestion).not.toHaveBeenCalled();
   });
@@ -876,13 +992,14 @@ describe('generateNextInterviewQuestion', () => {
   it('does not append a question when AI generation fails', async () => {
     const error = new AppError('GEMINI_SERVICE_UNAVAILABLE', 503, 'AI service unavailable');
 
-    mocks.generateInterviewQuestion.mockRejectedValue(error);
+    mocks.generateAdaptiveInterviewQuestion.mockRejectedValue(error);
 
     await expect(generateNextInterviewQuestion(nextInput)).rejects.toBe(error);
 
     expect(mocks.appendInterviewQuestion).not.toHaveBeenCalled();
 
-    expect(mocks.generateInterviewQuestion).toHaveBeenCalledTimes(1);
+    expect(mocks.generateAdaptiveInterviewQuestion).toHaveBeenCalledTimes(1);
+    expect(mocks.generateInterviewQuestion).not.toHaveBeenCalled();
   });
 
   it('propagates concurrent append errors without retrying generation', async () => {
@@ -892,7 +1009,8 @@ describe('generateNextInterviewQuestion', () => {
 
     await expect(generateNextInterviewQuestion(nextInput)).rejects.toBe(error);
 
-    expect(mocks.generateInterviewQuestion).toHaveBeenCalledTimes(1);
+    expect(mocks.generateAdaptiveInterviewQuestion).toHaveBeenCalledTimes(1);
+    expect(mocks.generateInterviewQuestion).not.toHaveBeenCalled();
 
     expect(mocks.appendInterviewQuestion).toHaveBeenCalledTimes(1);
   });
@@ -917,6 +1035,7 @@ describe('completeInterview', () => {
     expect(result).not.toHaveProperty('report');
 
     expect(mocks.generateInterviewQuestion).not.toHaveBeenCalled();
+    expect(mocks.generateAdaptiveInterviewQuestion).not.toHaveBeenCalled();
 
     expect(mocks.evaluateInterviewAnswer).not.toHaveBeenCalled();
   });
@@ -952,6 +1071,7 @@ describe('abandonInterview', () => {
     expect(result).not.toHaveProperty('completedAt');
 
     expect(mocks.generateInterviewQuestion).not.toHaveBeenCalled();
+    expect(mocks.generateAdaptiveInterviewQuestion).not.toHaveBeenCalled();
 
     expect(mocks.evaluateInterviewAnswer).not.toHaveBeenCalled();
   });
@@ -990,6 +1110,7 @@ describe('getInterviewReport', () => {
     expect(result).not.toHaveProperty('generationMetadata');
 
     expect(mocks.generateInterviewQuestion).not.toHaveBeenCalled();
+    expect(mocks.generateAdaptiveInterviewQuestion).not.toHaveBeenCalled();
 
     expect(mocks.evaluateInterviewAnswer).not.toHaveBeenCalled();
   });
@@ -1024,6 +1145,7 @@ describe('getInterviewReport', () => {
     });
 
     expect(mocks.generateInterviewQuestion).not.toHaveBeenCalled();
+    expect(mocks.generateAdaptiveInterviewQuestion).not.toHaveBeenCalled();
 
     expect(mocks.evaluateInterviewAnswer).not.toHaveBeenCalled();
   });

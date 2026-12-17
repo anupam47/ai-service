@@ -2,6 +2,8 @@ import { generateLLMStructured } from '../../integrations/llm/llm.service.js';
 
 import type { LLMStructuredGenerationResult } from '../../integrations/llm/llm.types.js';
 
+import { AppError } from '../../shared/errors/app-error.js';
+
 import {
   buildQuestionPrompt,
   buildAnswerEvaluationPrompt,
@@ -54,6 +56,10 @@ export async function evaluateInterviewAnswer(
 ): Promise<LLMStructuredGenerationResult<InterviewEvaluation>> {
   const context = validateInterviewPromptInput(answerEvaluationPromptInputSchema, input);
 
+  if (!context.candidateAnswer) {
+    throw new AppError('INTERVIEW_INVALID_CANDIDATE_ANSWER', 400, 'Invalid candidate answer');
+  }
+
   const prompt = buildAnswerEvaluationPrompt(context);
 
   const result = await generateLLMStructured({
@@ -61,12 +67,11 @@ export async function evaluateInterviewAnswer(
     schema: interviewEvaluationSchema,
   });
 
-  if (!context.candidateAnswer) {
+  if (result.data.score === 0) {
     return {
       ...result,
       data: {
         ...result.data,
-        score: 0,
         strengths: [],
       },
     };

@@ -20,11 +20,13 @@ import type {
 
 const mocks = vi.hoisted(() => ({
   generateInterviewQuestion: vi.fn(),
+  generateAdaptiveInterviewQuestion: vi.fn(),
   evaluateInterviewAnswer: vi.fn(),
 }));
 
 vi.mock('../../src/modules/interview/interview.generation.js', () => ({
   generateInterviewQuestion: mocks.generateInterviewQuestion,
+  generateAdaptiveInterviewQuestion: mocks.generateAdaptiveInterviewQuestion,
   evaluateInterviewAnswer: mocks.evaluateInterviewAnswer,
 }));
 
@@ -203,6 +205,7 @@ async function generateNextQuestion(sessionId: string, previousQuestionId: strin
 
 function expectNoAICalls(): void {
   expect(mocks.generateInterviewQuestion).not.toHaveBeenCalled();
+  expect(mocks.generateAdaptiveInterviewQuestion).not.toHaveBeenCalled();
 
   expect(mocks.evaluateInterviewAnswer).not.toHaveBeenCalled();
 }
@@ -228,6 +231,10 @@ beforeEach(async () => {
 
   mockAuthentication(userId);
   mockQuestionGeneration();
+  mocks.generateAdaptiveInterviewQuestion.mockResolvedValue({
+    ...providerMetadata,
+    data: secondQuestion,
+  });
   mockAnswerEvaluation();
 });
 
@@ -378,6 +385,7 @@ describe('Interview ownership security', () => {
       });
 
       expect(mocks.generateInterviewQuestion).toHaveBeenCalledTimes(1);
+      expect(mocks.generateAdaptiveInterviewQuestion).not.toHaveBeenCalled();
     },
   );
 
@@ -428,6 +436,7 @@ describe('Interview ownership security', () => {
       expect(mocks.evaluateInterviewAnswer).not.toHaveBeenCalled();
 
       expect(mocks.generateInterviewQuestion).toHaveBeenCalledTimes(1);
+      expect(mocks.generateAdaptiveInterviewQuestion).not.toHaveBeenCalled();
     },
   );
 
@@ -832,7 +841,7 @@ describe('Interview provider failure recovery', () => {
 
     expect(answered.status).toBe(200);
 
-    mocks.generateInterviewQuestion.mockRejectedValue(
+    mocks.generateAdaptiveInterviewQuestion.mockRejectedValue(
       new AppError('GEMINI_SERVICE_UNAVAILABLE', 503, 'AI service unavailable'),
     );
 
@@ -848,7 +857,59 @@ describe('Interview provider failure recovery', () => {
     expect(stored?.questions[0]?.status).toBe('answered');
     expect(stored?.questions[0]?.evaluation?.score).toBe(8);
 
-    expect(mocks.generateInterviewQuestion).toHaveBeenCalledTimes(2);
+    expect(mocks.generateInterviewQuestion).toHaveBeenCalledTimes(1);
+    expect(mocks.generateAdaptiveInterviewQuestion).toHaveBeenCalledTimes(1);
+  });
+
+  it('allows explicit adaptive generation retry after provider recovery', async () => {
+    const { sessionId, questionId } = await startSession();
+
+    const answered = await answerQuestion(sessionId, questionId);
+    expect(answered.status).toBe(200);
+
+    mocks.generateAdaptiveInterviewQuestion.mockRejectedValueOnce(
+      new AppError('GEMINI_TIMEOUT', 504, 'AI generation timed out'),
+    );
+
+    const failed = await generateNextQuestion(sessionId, questionId);
+
+    expect(failed.status).toBe(504);
+    expect(failed.body).toMatchObject({
+      success: false,
+      error: { code: 'GEMINI_TIMEOUT' },
+    });
+
+    const beforeRetry = await findInterviewSessionById(userId, sessionId);
+
+    expect(beforeRetry?.questions).toHaveLength(1);
+    expect(beforeRetry?.questions[0]?.status).toBe('answered');
+    expect(beforeRetry?.currentQuestionIndex).toBe(0);
+
+    expect(mocks.generateInterviewQuestion).toHaveBeenCalledTimes(1);
+    expect(mocks.generateAdaptiveInterviewQuestion).toHaveBeenCalledTimes(1);
+
+    const recovered = await generateNextQuestion(sessionId, questionId);
+
+    expect(recovered.status).toBe(200);
+    expect(recovered.body).toMatchObject({
+      success: true,
+      data: {
+        currentQuestionIndex: 1,
+        questions: [
+          { id: questionId, status: 'answered' },
+          { question: secondQuestion.question, status: 'pending' },
+        ],
+      },
+    });
+
+    const stored = await findInterviewSessionById(userId, sessionId);
+
+    expect(stored?.questions).toHaveLength(2);
+    expect(stored?.questions[0]?.evaluation?.score).toBe(8);
+    expect(stored?.currentQuestionIndex).toBe(1);
+    expect(mocks.generateInterviewQuestion).toHaveBeenCalledTimes(1);
+    expect(mocks.generateAdaptiveInterviewQuestion).toHaveBeenCalledTimes(2);
+    expect(mocks.evaluateInterviewAnswer).toHaveBeenCalledTimes(1);
   });
 
   it('allows explicit next-question retry after provider recovery', async () => {
@@ -893,6 +954,7 @@ describe('Interview provider failure recovery', () => {
     expect(stored?.questions).toHaveLength(2);
 
     expect(mocks.generateInterviewQuestion).toHaveBeenCalledTimes(3);
+    expect(mocks.generateAdaptiveInterviewQuestion).not.toHaveBeenCalled();
 
     expect(mocks.evaluateInterviewAnswer).not.toHaveBeenCalled();
   });
@@ -1023,6 +1085,39 @@ describe('Interview concurrent request security', () => {
     expect(mocks.generateInterviewQuestion.mock.calls.length).toBeGreaterThanOrEqual(2);
 
     expect(mocks.generateInterviewQuestion.mock.calls.length).toBeLessThanOrEqual(3);
+    expect(mocks.generateAdaptiveInterviewQuestion).not.toHaveBeenCalled();
+  });
+
+  it('prevents duplicate adaptive question persistence', async () => {
+    const { sessionId, questionId } = await startSession();
+
+    const answered = await answerQuestion(sessionId, questionId);
+    expect(answered.status).toBe(200);
+
+    const responses = await Promise.all([
+      generateNextQuestion(sessionId, questionId),
+      generateNextQuestion(sessionId, questionId),
+    ]);
+
+    const statuses = responses
+      .map((response) => response.status)
+      .sort((left, right) => left - right);
+
+    expect(statuses).toEqual([200, 409]);
+
+    const stored = await findInterviewSessionById(userId, sessionId);
+
+    expect(stored?.questions).toHaveLength(2);
+    expect(stored?.currentQuestionIndex).toBe(1);
+    expect(stored?.questions[0]?.status).toBe('answered');
+    expect(stored?.questions[0]?.evaluation?.score).toBe(8);
+    expect(stored?.questions[1]?.status).toBe('pending');
+    expect(stored?.questions[1]?.questionNumber).toBe(2);
+    expect(stored?.questions[1]?.question).toBe(secondQuestion.question);
+
+    expect(mocks.generateInterviewQuestion).toHaveBeenCalledTimes(1);
+    expect(mocks.generateAdaptiveInterviewQuestion.mock.calls.length).toBeGreaterThanOrEqual(1);
+    expect(mocks.generateAdaptiveInterviewQuestion.mock.calls.length).toBeLessThanOrEqual(2);
   });
 
   it('prevents duplicate skip persistence', async () => {
