@@ -4,7 +4,15 @@ import type { LLMStructuredGenerationResult } from '../../integrations/llm/llm.t
 
 import { INTERVIEW_LIMITS } from './interview.constants.js';
 
-import { generateInterviewQuestion, evaluateInterviewAnswer } from './interview.generation.js';
+import {
+  generateInterviewQuestion,
+  evaluateInterviewAnswer,
+  generateAdaptiveInterviewQuestion,
+} from './interview.generation.js';
+
+import { extractInterviewPerformance } from './interview.performance.js';
+
+import { selectNextInterviewQuestion } from './interview.adaptive.js';
 
 import { INTERVIEW_PROMPT_VERSION } from './interview.prompts.js';
 
@@ -296,14 +304,16 @@ export async function generateNextInterviewQuestion(
     throw new AppError('INTERVIEW_QUESTION_LIMIT_REACHED', 409, 'Interview question limit reached');
   }
 
-  const previousQuestions = session.questions.map((question) => question.question);
+  const performance = extractInterviewPerformance(session.questions);
+
+  const selection = selectNextInterviewQuestion(createPromptContext(session.config), performance);
 
   const generationStartedAt = Date.now();
 
-  const result = await generateInterviewQuestion({
-    ...createPromptContext(session.config),
-    previousQuestions,
-  });
+  const result =
+    selection.mode === 'adaptive'
+      ? await generateAdaptiveInterviewQuestion(selection.promptInput)
+      : await generateInterviewQuestion(selection.promptInput);
 
   const generatedAt = new Date();
 

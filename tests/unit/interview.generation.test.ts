@@ -243,20 +243,46 @@ describe('evaluateInterviewAnswer', () => {
   });
 
   it.each(['', '   ', '\n\t'])(
-    'enforces zero score for empty answer: %j',
+    'rejects blank answers before AI generation: %j',
     async (candidateAnswer) => {
-      const result = await evaluateInterviewAnswer({
-        ...evaluationInput,
-        candidateAnswer,
+      await expect(
+        evaluateInterviewAnswer({ ...evaluationInput, candidateAnswer }),
+      ).rejects.toMatchObject({
+        code: 'INTERVIEW_INVALID_CANDIDATE_ANSWER',
+        statusCode: 400,
       });
-
-      expect(result.data.score).toBe(0);
-      expect(result.data.strengths).toEqual([]);
-      expect(result.usage).toEqual(metadata.usage);
-
-      expect(mockGenerateLLMStructured).toHaveBeenCalledTimes(1);
+      expect(mockGenerateLLMStructured).not.toHaveBeenCalled();
     },
   );
+
+  it('normalizes zero-score strengths while preserving metadata and other fields', async () => {
+    const evaluation = { ...validEvaluation, score: 0 };
+    mockGenerateLLMStructured.mockResolvedValue({ ...metadata, data: evaluation });
+    const result = await evaluateInterviewAnswer(evaluationInput);
+    expect(result).toEqual({ ...metadata, data: { ...evaluation, strengths: [] } });
+    expect(evaluation.strengths).toEqual(validEvaluation.strengths);
+    expect(mockGenerateLLMStructured).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([1, 10])('preserves valid evaluation with score %i', async (score) => {
+    const evaluation = { ...validEvaluation, score };
+    mockGenerateLLMStructured.mockResolvedValue({ ...metadata, data: evaluation });
+    expect(await evaluateInterviewAnswer(evaluationInput)).toEqual({
+      ...metadata,
+      data: evaluation,
+    });
+    expect(mockGenerateLLMStructured).toHaveBeenCalledTimes(1);
+  });
+
+  it('passes trimmed candidate answers to the evaluation prompt', async () => {
+    await evaluateInterviewAnswer({ ...evaluationInput, candidateAnswer: '  React hooks.  ' });
+    expect(mockGenerateLLMStructured).toHaveBeenCalledWith(
+      expect.objectContaining({
+        prompt: expect.stringContaining('"candidateAnswer": "React hooks."') as unknown,
+      }),
+    );
+    expect(mockGenerateLLMStructured).toHaveBeenCalledTimes(1);
+  });
 
   it('rejects oversized candidate answers before AI generation', async () => {
     await expect(

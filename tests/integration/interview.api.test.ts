@@ -23,11 +23,13 @@ import type { InterviewReportDocument } from '../../src/modules/interview/interv
 
 const mocks = vi.hoisted(() => ({
   generateInterviewQuestion: vi.fn(),
+  generateAdaptiveInterviewQuestion: vi.fn(),
   evaluateInterviewAnswer: vi.fn(),
 }));
 
 vi.mock('../../src/modules/interview/interview.generation.js', () => ({
   generateInterviewQuestion: mocks.generateInterviewQuestion,
+  generateAdaptiveInterviewQuestion: mocks.generateAdaptiveInterviewQuestion,
   evaluateInterviewAnswer: mocks.evaluateInterviewAnswer,
 }));
 
@@ -204,6 +206,11 @@ beforeEach(async () => {
     data: firstQuestion,
   });
 
+  mocks.generateAdaptiveInterviewQuestion.mockResolvedValue({
+    ...providerMetadata,
+    data: secondQuestion,
+  });
+
   mocks.evaluateInterviewAnswer.mockResolvedValue({
     ...providerMetadata,
     data: evaluation,
@@ -266,6 +273,7 @@ describe('POST /api/v1/interviews', () => {
     expect(stored?.questions[0]?.generationMetadata.model).toBe(providerMetadata.model);
 
     expect(mocks.generateInterviewQuestion).toHaveBeenCalledTimes(1);
+    expect(mocks.generateAdaptiveInterviewQuestion).not.toHaveBeenCalled();
   });
 
   it('does not expose pending answers or internal metadata', async () => {
@@ -571,6 +579,7 @@ describe('GET /api/v1/interviews/:id', () => {
     });
 
     expect(mocks.generateInterviewQuestion).toHaveBeenCalledTimes(1);
+    expect(mocks.generateAdaptiveInterviewQuestion).not.toHaveBeenCalled();
 
     expect(mocks.evaluateInterviewAnswer).not.toHaveBeenCalled();
   });
@@ -611,6 +620,7 @@ describe('GET /api/v1/interviews/:id', () => {
     });
 
     expect(mocks.generateInterviewQuestion).toHaveBeenCalledTimes(1);
+    expect(mocks.generateAdaptiveInterviewQuestion).not.toHaveBeenCalled();
 
     expect(mocks.evaluateInterviewAnswer).toHaveBeenCalledTimes(1);
   });
@@ -752,6 +762,7 @@ describe('POST /api/v1/interviews/:id/skip', () => {
     expect(mocks.evaluateInterviewAnswer).not.toHaveBeenCalled();
 
     expect(mocks.generateInterviewQuestion).toHaveBeenCalledTimes(1);
+    expect(mocks.generateAdaptiveInterviewQuestion).not.toHaveBeenCalled();
   });
 
   it('rejects skipping an already resolved question', async () => {
@@ -786,7 +797,7 @@ describe('POST /api/v1/interviews/:id/next-question', () => {
 
     expect(answerResponse.status).toBe(200);
 
-    mocks.generateInterviewQuestion.mockResolvedValue({
+    mocks.generateAdaptiveInterviewQuestion.mockResolvedValue({
       ...providerMetadata,
       data: secondQuestion,
     });
@@ -832,13 +843,22 @@ describe('POST /api/v1/interviews/:id/next-question', () => {
 
     expect(JSON.stringify(response.body)).not.toContain(secondQuestion.expectedAnswer);
 
-    expect(mocks.generateInterviewQuestion).toHaveBeenLastCalledWith({
-      technology: config.technology,
-      experienceYears: config.experienceYears,
-      difficulty: config.difficulty,
-      interviewType: config.interviewType,
-      previousQuestions: [firstQuestion.question],
-    });
+    expect(mocks.generateInterviewQuestion).toHaveBeenCalledTimes(1);
+
+    expect(mocks.generateAdaptiveInterviewQuestion.mock.calls).toMatchObject([
+      [
+        {
+          technology: config.technology,
+          experienceYears: config.experienceYears,
+          difficulty: config.difficulty,
+          interviewType: config.interviewType,
+          previousQuestions: [firstQuestion.question],
+          previousQuestion: firstQuestion.question,
+          previousScore: evaluation.score,
+          weakTopics: [],
+        },
+      ],
+    ]);
   });
 
   it('generates the next question after skipping', async () => {
@@ -878,6 +898,97 @@ describe('POST /api/v1/interviews/:id/next-question', () => {
     });
 
     expect(mocks.evaluateInterviewAnswer).not.toHaveBeenCalled();
+
+    expect(mocks.generateInterviewQuestion).toHaveBeenCalledTimes(2);
+    expect(mocks.generateInterviewQuestion).toHaveBeenLastCalledWith({
+      technology: config.technology,
+      experienceYears: config.experienceYears,
+      difficulty: config.difficulty,
+      interviewType: config.interviewType,
+      previousQuestions: [firstQuestion.question],
+    });
+    expect(mocks.generateAdaptiveInterviewQuestion).not.toHaveBeenCalled();
+  });
+
+  it('retains weak-topic context after a question is skipped', async () => {
+    const { sessionId, questionId } = await startSession(3);
+
+    mocks.evaluateInterviewAnswer.mockResolvedValue({
+      ...providerMetadata,
+      data: {
+        ...evaluation,
+        score: 3,
+      },
+    });
+
+    const answered = await answerQuestion(sessionId, questionId);
+    expect(answered.status).toBe(200);
+
+    const nextResponse = await request(app)
+      .post(`${endpoint}/${sessionId}/next-question`)
+      .set('Authorization', authorization)
+      .send({ previousQuestionId: questionId });
+
+    expect(nextResponse.status).toBe(200);
+
+    const secondQuestionId = getCurrentQuestionId(nextResponse.body);
+    const skipped = await skipQuestion(sessionId, secondQuestionId);
+    expect(skipped.status).toBe(200);
+
+    const thirdQuestion: InterviewQuestion = {
+      ...secondQuestion,
+      question: 'How do dependency changes affect React effects?',
+      expectedAnswer: 'React reruns an effect when its dependencies change.',
+      keyPoints: ['Dependency comparison', 'Effect execution'],
+    };
+
+    mocks.generateAdaptiveInterviewQuestion.mockResolvedValue({
+      ...providerMetadata,
+      data: thirdQuestion,
+    });
+
+    const response = await request(app)
+      .post(`${endpoint}/${sessionId}/next-question`)
+      .set('Authorization', authorization)
+      .send({ previousQuestionId: secondQuestionId });
+
+    expect(response.status).toBe(200);
+    expect(response.body).toMatchObject({
+      success: true,
+      data: {
+        currentQuestionIndex: 2,
+        questions: [
+          { id: questionId, status: 'answered' },
+          { id: secondQuestionId, status: 'skipped' },
+          { question: thirdQuestion.question, status: 'pending' },
+        ],
+      },
+    });
+
+    expect(response.text).not.toContain(thirdQuestion.expectedAnswer);
+
+    expect(mocks.generateAdaptiveInterviewQuestion).toHaveBeenCalledTimes(2);
+    expect(mocks.generateAdaptiveInterviewQuestion.mock.lastCall).toMatchObject([
+      {
+        technology: config.technology,
+        experienceYears: config.experienceYears,
+        difficulty: config.difficulty,
+        interviewType: config.interviewType,
+        previousQuestions: [firstQuestion.question, secondQuestion.question],
+        previousQuestion: firstQuestion.question,
+        previousScore: 3,
+        weakTopics: [firstQuestion.topic],
+        focusTopic: firstQuestion.topic,
+      },
+    ]);
+    expect(mocks.generateInterviewQuestion).toHaveBeenCalledTimes(1);
+    expect(mocks.evaluateInterviewAnswer).toHaveBeenCalledTimes(1);
+
+    const stored = await findInterviewSessionById(userId, sessionId);
+
+    expect(stored?.questions).toHaveLength(3);
+    expect(stored?.currentQuestionIndex).toBe(2);
+    expect(stored?.questions[2]?.question).toBe(thirdQuestion.question);
   });
 
   it('rejects generation while the current question is pending', async () => {
@@ -900,6 +1011,7 @@ describe('POST /api/v1/interviews/:id/next-question', () => {
     });
 
     expect(mocks.generateInterviewQuestion).toHaveBeenCalledTimes(1);
+    expect(mocks.generateAdaptiveInterviewQuestion).not.toHaveBeenCalled();
   });
 
   it('rejects generation after reaching the question limit', async () => {
@@ -926,6 +1038,7 @@ describe('POST /api/v1/interviews/:id/next-question', () => {
     });
 
     expect(mocks.generateInterviewQuestion).toHaveBeenCalledTimes(1);
+    expect(mocks.generateAdaptiveInterviewQuestion).not.toHaveBeenCalled();
   });
 });
 
@@ -964,6 +1077,7 @@ describe('POST /api/v1/interviews/:id/complete', () => {
     expect(stored?.report).toBeUndefined();
 
     expect(mocks.generateInterviewQuestion).toHaveBeenCalledTimes(1);
+    expect(mocks.generateAdaptiveInterviewQuestion).not.toHaveBeenCalled();
 
     expect(mocks.evaluateInterviewAnswer).toHaveBeenCalledTimes(1);
   });
@@ -1031,6 +1145,7 @@ describe('POST /api/v1/interviews/:id/abandon', () => {
     expect(mocks.evaluateInterviewAnswer).not.toHaveBeenCalled();
 
     expect(mocks.generateInterviewQuestion).toHaveBeenCalledTimes(1);
+    expect(mocks.generateAdaptiveInterviewQuestion).not.toHaveBeenCalled();
   });
 
   it('rejects abandoning a completed interview', async () => {
@@ -1142,6 +1257,7 @@ describe('GET /api/v1/interviews/:id/report', () => {
     expect(JSON.stringify(response.body)).not.toContain('"generationMetadata"');
 
     expect(mocks.generateInterviewQuestion).toHaveBeenCalledTimes(1);
+    expect(mocks.generateAdaptiveInterviewQuestion).not.toHaveBeenCalled();
 
     expect(mocks.evaluateInterviewAnswer).toHaveBeenCalledTimes(1);
   });
@@ -1216,7 +1332,7 @@ describe('Complete interview API lifecycle', () => {
       },
     });
 
-    mocks.generateInterviewQuestion.mockResolvedValue({
+    mocks.generateAdaptiveInterviewQuestion.mockResolvedValue({
       ...providerMetadata,
       data: secondQuestion,
     });
@@ -1314,7 +1430,8 @@ describe('Complete interview API lifecycle', () => {
       data: [],
     });
 
-    expect(mocks.generateInterviewQuestion).toHaveBeenCalledTimes(2);
+    expect(mocks.generateInterviewQuestion).toHaveBeenCalledTimes(1);
+    expect(mocks.generateAdaptiveInterviewQuestion).toHaveBeenCalledTimes(1);
 
     expect(mocks.evaluateInterviewAnswer).toHaveBeenCalledTimes(1);
 
