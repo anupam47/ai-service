@@ -16,18 +16,21 @@ import { findInterviewSessionById } from '../../src/modules/interview/interview.
 import type {
   InterviewQuestion,
   InterviewEvaluation,
+  InterviewReport,
 } from '../../src/modules/interview/interview.schema.js';
 
 const mocks = vi.hoisted(() => ({
   generateInterviewQuestion: vi.fn(),
   generateAdaptiveInterviewQuestion: vi.fn(),
   evaluateInterviewAnswer: vi.fn(),
+  generateInterviewReport: vi.fn(),
 }));
 
 vi.mock('../../src/modules/interview/interview.generation.js', () => ({
   generateInterviewQuestion: mocks.generateInterviewQuestion,
   generateAdaptiveInterviewQuestion: mocks.generateAdaptiveInterviewQuestion,
   evaluateInterviewAnswer: mocks.evaluateInterviewAnswer,
+  generateInterviewReport: mocks.generateInterviewReport,
 }));
 
 const endpoint = '/api/v1/interviews';
@@ -68,6 +71,13 @@ const evaluation: InterviewEvaluation = {
   strengths: ['External synchronization'],
   missingKeyPoints: ['Cleanup function'],
   improvedAnswer: 'useEffect supports synchronization and cleanup.',
+};
+
+const reportContent: InterviewReport = {
+  summary: 'Good understanding of React hooks.',
+  strengths: ['React fundamentals'],
+  weaknesses: ['Effect cleanup'],
+  recommendations: ['Practice cleanup functions.'],
 };
 
 const providerMetadata = {
@@ -203,9 +213,29 @@ async function generateNextQuestion(sessionId: string, previousQuestionId: strin
     });
 }
 
+async function completeInterviewForReport(): Promise<string> {
+  const { sessionId, questionId } = await startSession(1);
+
+  const answered = await answerQuestion(sessionId, questionId);
+  expect(answered.status).toBe(200);
+
+  const completed = await request(app)
+    .post(`${endpoint}/${sessionId}/complete`)
+    .set('Authorization', authorization);
+
+  expect(completed.status).toBe(200);
+
+  return sessionId;
+}
+
+async function generateReport(sessionId: string) {
+  return request(app).post(`${endpoint}/${sessionId}/report`).set('Authorization', authorization);
+}
+
 function expectNoAICalls(): void {
   expect(mocks.generateInterviewQuestion).not.toHaveBeenCalled();
   expect(mocks.generateAdaptiveInterviewQuestion).not.toHaveBeenCalled();
+  expect(mocks.generateInterviewReport).not.toHaveBeenCalled();
 
   expect(mocks.evaluateInterviewAnswer).not.toHaveBeenCalled();
 }
@@ -236,6 +266,10 @@ beforeEach(async () => {
     data: secondQuestion,
   });
   mockAnswerEvaluation();
+  mocks.generateInterviewReport.mockResolvedValue({
+    ...providerMetadata,
+    data: reportContent,
+  });
 });
 
 afterEach(() => {
@@ -265,6 +299,7 @@ describe('Interview authentication security', () => {
     ['POST', `/${sessionId}/complete`],
     ['POST', `/${sessionId}/abandon`],
     ['GET', `/${sessionId}/report`],
+    ['POST', `/${sessionId}/report`],
   ])('requires authentication for %s %s', async (method, path) => {
     const response =
       method === 'GET'
@@ -1140,5 +1175,222 @@ describe('Interview concurrent request security', () => {
     expect(stored?.questions[0]?.status).toBe('skipped');
 
     expect(mocks.evaluateInterviewAnswer).not.toHaveBeenCalled();
+  });
+});
+
+// Report generation security
+
+describe('Interview report generation security', () => {
+  it.each(['user', 'admin', 'superadmin', 'owner'])(
+    'prevents cross-account report generation for role %s',
+    async (role) => {
+      const sessionId = await completeInterviewForReport();
+
+      mockAuthentication(new Types.ObjectId().toHexString(), role);
+
+      const response = await generateReport(sessionId);
+
+      expect(response.status).toBe(404);
+      expect(response.body).toMatchObject({
+        success: false,
+        error: { code: 'INTERVIEW_SESSION_NOT_FOUND' },
+      });
+      expect(mocks.generateInterviewReport).not.toHaveBeenCalled();
+
+      const stored = await findInterviewSessionById(userId, sessionId);
+
+      expect(stored?.status).toBe('completed');
+      expect(stored?.report).toBeUndefined();
+    },
+  );
+
+  it.each([
+    { userId: '507f1f77bcf86cd799439011' },
+    { overallScore: 100 },
+    { earnedScore: 100 },
+    { report: { summary: 'Forged report' } },
+    { evaluations: [{ score: 10 }] },
+    { generationMetadata: {} },
+  ])('rejects client-controlled report fields %#', async (body) => {
+    const sessionId = await completeInterviewForReport();
+
+    const response = await request(app)
+      .post(`${endpoint}/${sessionId}/report`)
+      .set('Authorization', authorization)
+      .send(body);
+
+    expect(response.status).toBe(400);
+    expect(mocks.generateInterviewReport).not.toHaveBeenCalled();
+
+    const stored = await findInterviewSessionById(userId, sessionId);
+    expect(stored?.report).toBeUndefined();
+  });
+
+  it('rejects an invalid report session identifier', async () => {
+    const response = await generateReport('invalid-id');
+
+    expect(response.status).toBe(400);
+    expectNoAICalls();
+  });
+
+  it('rejects client-controlled report query parameters', async () => {
+    const sessionId = await completeInterviewForReport();
+
+    const response = await request(app)
+      .post(`${endpoint}/${sessionId}/report`)
+      .query({ overallScore: 100 })
+      .set('Authorization', authorization);
+
+    expect(response.status).toBe(400);
+    expect(mocks.generateInterviewReport).not.toHaveBeenCalled();
+
+    const stored = await findInterviewSessionById(userId, sessionId);
+    expect(stored?.report).toBeUndefined();
+  });
+
+  it('rejects report generation when the shared AI rate limit is exhausted', async () => {
+    const sessionId = await completeInterviewForReport();
+
+    // Starting and answering the completed interview consumed two AI requests.
+    for (let index = 2; index < env.AI_RATE_LIMIT_MAX; index += 1) {
+      await startSession();
+    }
+
+    const response = await generateReport(sessionId);
+
+    expect(response.status).toBe(429);
+    expect(response.body).toMatchObject({
+      success: false,
+      error: { code: 'RATE_LIMIT_EXCEEDED' },
+    });
+    expect(response.headers['retry-after']).toBeDefined();
+    expect(mocks.generateInterviewReport).not.toHaveBeenCalled();
+
+    const stored = await findInterviewSessionById(userId, sessionId);
+    expect(stored?.report).toBeUndefined();
+
+    const retrieved = await request(app)
+      .get(`${endpoint}/${sessionId}/report`)
+      .set('Authorization', authorization);
+
+    expect(retrieved.status).toBe(404);
+    expect(retrieved.body).toMatchObject({
+      success: false,
+      error: { code: 'INTERVIEW_REPORT_NOT_AVAILABLE' },
+    });
+  });
+
+  it.each(providerFailures)(
+    'preserves a completed session without a report after $code',
+    async ({ code, status, message }) => {
+      const sessionId = await completeInterviewForReport();
+
+      mocks.generateInterviewReport.mockRejectedValue(new AppError(code, status, message));
+
+      const response = await generateReport(sessionId);
+
+      expect(response.status).toBe(status);
+      expect(response.body).toMatchObject({
+        success: false,
+        error: { code, message },
+      });
+
+      const stored = await findInterviewSessionById(userId, sessionId);
+
+      expect(stored?.status).toBe('completed');
+      expect(stored?.report).toBeUndefined();
+      expect(stored?.questions[0]?.evaluation?.score).toBe(8);
+      expect(mocks.generateInterviewReport).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('allows an explicit report retry after provider recovery', async () => {
+    const sessionId = await completeInterviewForReport();
+
+    mocks.generateInterviewReport.mockRejectedValueOnce(
+      new AppError('GEMINI_TIMEOUT', 504, 'AI generation timed out'),
+    );
+
+    const failed = await generateReport(sessionId);
+
+    expect(failed.status).toBe(504);
+
+    const beforeRetry = await findInterviewSessionById(userId, sessionId);
+    expect(beforeRetry?.status).toBe('completed');
+    expect(beforeRetry?.report).toBeUndefined();
+
+    const recovered = await generateReport(sessionId);
+
+    expect(recovered.status).toBe(200);
+    expect(recovered.body).toMatchObject({
+      success: true,
+      data: { overallScore: 80, summary: reportContent.summary },
+    });
+    expect(mocks.generateInterviewReport).toHaveBeenCalledTimes(2);
+
+    const stored = await findInterviewSessionById(userId, sessionId);
+    expect(stored?.report?.overallScore).toBe(80);
+  });
+
+  it('sanitizes unexpected report provider failures', async () => {
+    const sessionId = await completeInterviewForReport();
+
+    mocks.generateInterviewReport.mockRejectedValue(new Error('private-report-provider-error'));
+
+    const response = await generateReport(sessionId);
+
+    expect(response.status).toBe(500);
+    expect(response.body).toEqual({
+      success: false,
+      error: {
+        code: 'INTERNAL_SERVER_ERROR',
+        message: 'An unexpected error occurred',
+      },
+    });
+    expect(response.text).not.toContain('private-report-provider-error');
+    expect(response.text).not.toContain('stack');
+    expect(response.headers['cache-control']).toBe('no-store');
+
+    const stored = await findInterviewSessionById(userId, sessionId);
+    expect(stored?.report).toBeUndefined();
+  });
+
+  it('returns the same persisted report for concurrent generation requests', async () => {
+    const sessionId = await completeInterviewForReport();
+
+    mocks.generateInterviewReport
+      .mockResolvedValueOnce({
+        ...providerMetadata,
+        data: { ...reportContent, summary: 'First generated report.' },
+      })
+      .mockResolvedValueOnce({
+        ...providerMetadata,
+        data: { ...reportContent, summary: 'Second generated report.' },
+      });
+
+    const [first, second] = await Promise.all([
+      generateReport(sessionId),
+      generateReport(sessionId),
+    ]);
+
+    expect(first.status).toBe(200);
+    expect(second.status).toBe(200);
+    expect(second.body).toEqual(first.body);
+
+    const retrieved = await request(app)
+      .get(`${endpoint}/${sessionId}/report`)
+      .set('Authorization', authorization);
+
+    expect(retrieved.status).toBe(200);
+    expect(retrieved.body).toEqual(first.body);
+
+    const stored = await findInterviewSessionById(userId, sessionId);
+
+    expect(stored?.report?.overallScore).toBe(80);
+    expect(stored?.questions).toHaveLength(1);
+    expect(await InterviewSessionModel.countDocuments({})).toBe(1);
+
+    expect(mocks.generateInterviewReport.mock.calls.length).toBeGreaterThanOrEqual(1);
+    expect(mocks.generateInterviewReport.mock.calls.length).toBeLessThanOrEqual(2);
   });
 });

@@ -147,6 +147,10 @@ export const getInterviewReportRequestSchema = z.strictObject({
   query: emptyObjectSchema,
 });
 
+// Generate report (same strict session-only request contract as retrieval)
+
+export const generateInterviewReportRequestSchema = getInterviewReportRequestSchema;
+
 // Inferred request types
 
 export type StartInterviewRequest = z.infer<typeof startInterviewRequestSchema>;
@@ -168,3 +172,5 @@ export type CompleteInterviewRequest = z.infer<typeof completeInterviewRequestSc
 export type AbandonInterviewRequest = z.infer<typeof abandonInterviewRequestSchema>;
 
 export type GetInterviewReportRequest = z.infer<typeof getInterviewReportRequestSchema>;
+
+export type GenerateInterviewReportRequest = z.infer<typeof generateInterviewReportRequestSchema>;

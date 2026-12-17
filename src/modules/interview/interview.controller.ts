@@ -13,6 +13,7 @@ import {
   completeInterview,
   abandonInterview,
   getInterviewReport,
+  generateInterviewReport,
 } from './interview.service.js';
 
 import type {
@@ -26,6 +27,7 @@ import type {
   CompleteInterviewRequest,
   AbandonInterviewRequest,
   GetInterviewReportRequest,
+  GenerateInterviewReportRequest,
 } from './interview.request.schema.js';
 
 // Internal controller helpers
@@ -253,6 +255,27 @@ export async function getInterviewReportController(
   const { params } = getValidatedRequest(response) as GetInterviewReportRequest;
 
   const data = await getInterviewReport({
+    userId,
+    sessionId: params.id,
+  });
+
+  response.status(200).json({
+    success: true,
+    data,
+  });
+}
+
+// Generate and persist interview performance report
+
+export async function generateInterviewReportController(
+  request: Request,
+  response: Response,
+): Promise<void> {
+  const userId = requireAuthenticatedUserId(request);
+
+  const { params } = getValidatedRequest(response) as GenerateInterviewReportRequest;
+
+  const data = await generateInterviewReport({
     userId,
     sessionId: params.id,
   });

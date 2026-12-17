@@ -14,6 +14,7 @@ import {
   completeInterview,
   abandonInterview,
   getInterviewReport,
+  generateInterviewReport,
 } from '../../src/modules/interview/interview.service.js';
 
 import { InterviewSessionModel } from '../../src/modules/interview/interview.model.js';
@@ -38,6 +39,7 @@ import type { InterviewSessionDocument } from '../../src/modules/interview/inter
 const mocks = vi.hoisted(() => ({
   generateInterviewQuestion: vi.fn(),
   generateAdaptiveInterviewQuestion: vi.fn(),
+  generateInterviewReport: vi.fn(),
   evaluateInterviewAnswer: vi.fn(),
   createInterviewSession: vi.fn(),
   findInterviewSessionById: vi.fn(),
@@ -48,11 +50,13 @@ const mocks = vi.hoisted(() => ({
   appendInterviewQuestion: vi.fn(),
   completeInterviewSession: vi.fn(),
   abandonInterviewSession: vi.fn(),
+  saveInterviewReport: vi.fn(),
 }));
 
 vi.mock('../../src/modules/interview/interview.generation.js', () => ({
   generateInterviewQuestion: mocks.generateInterviewQuestion,
   generateAdaptiveInterviewQuestion: mocks.generateAdaptiveInterviewQuestion,
+  generateInterviewReport: mocks.generateInterviewReport,
   evaluateInterviewAnswer: mocks.evaluateInterviewAnswer,
 }));
 
@@ -66,6 +70,7 @@ vi.mock('../../src/modules/interview/interview.repository.js', () => ({
   appendInterviewQuestion: mocks.appendInterviewQuestion,
   completeInterviewSession: mocks.completeInterviewSession,
   abandonInterviewSession: mocks.abandonInterviewSession,
+  saveInterviewReport: mocks.saveInterviewReport,
 }));
 
 // Test fixtures
@@ -1036,6 +1041,7 @@ describe('completeInterview', () => {
 
     expect(mocks.generateInterviewQuestion).not.toHaveBeenCalled();
     expect(mocks.generateAdaptiveInterviewQuestion).not.toHaveBeenCalled();
+    expect(mocks.generateInterviewReport).not.toHaveBeenCalled();
 
     expect(mocks.evaluateInterviewAnswer).not.toHaveBeenCalled();
   });
@@ -1072,6 +1078,7 @@ describe('abandonInterview', () => {
 
     expect(mocks.generateInterviewQuestion).not.toHaveBeenCalled();
     expect(mocks.generateAdaptiveInterviewQuestion).not.toHaveBeenCalled();
+    expect(mocks.generateInterviewReport).not.toHaveBeenCalled();
 
     expect(mocks.evaluateInterviewAnswer).not.toHaveBeenCalled();
   });
@@ -1111,6 +1118,7 @@ describe('getInterviewReport', () => {
 
     expect(mocks.generateInterviewQuestion).not.toHaveBeenCalled();
     expect(mocks.generateAdaptiveInterviewQuestion).not.toHaveBeenCalled();
+    expect(mocks.generateInterviewReport).not.toHaveBeenCalled();
 
     expect(mocks.evaluateInterviewAnswer).not.toHaveBeenCalled();
   });
@@ -1146,7 +1154,336 @@ describe('getInterviewReport', () => {
 
     expect(mocks.generateInterviewQuestion).not.toHaveBeenCalled();
     expect(mocks.generateAdaptiveInterviewQuestion).not.toHaveBeenCalled();
+    expect(mocks.generateInterviewReport).not.toHaveBeenCalled();
 
     expect(mocks.evaluateInterviewAnswer).not.toHaveBeenCalled();
+  });
+});
+
+// Generate interview report
+
+describe('generateInterviewReport', () => {
+  const reportContent = {
+    summary: 'Good understanding of React hooks.',
+    strengths: ['React fundamentals'],
+    weaknesses: ['Effect cleanup'],
+    recommendations: ['Practice cleanup functions.'],
+  };
+
+  let reportSession: InterviewSessionDocument;
+
+  beforeEach(() => {
+    reportSession = createCompletedSession();
+
+    mocks.findInterviewSessionById.mockResolvedValue(reportSession);
+
+    mocks.generateInterviewReport.mockResolvedValue({
+      ...providerMetadata,
+      data: reportContent,
+    });
+
+    mocks.saveInterviewReport.mockImplementation(
+      ({ report }: { report: InterviewReportDocument }) => {
+        reportSession.report = report;
+
+        return Promise.resolve(reportSession);
+      },
+    );
+  });
+
+  it('generates and persists a report using trusted stored evaluations and backend scores', async () => {
+    // Even unexpected numeric fields in a provider response must not override backend scoring.
+    mocks.generateInterviewReport.mockResolvedValue({
+      ...providerMetadata,
+      data: {
+        ...reportContent,
+        overallScore: 100,
+        earnedScore: 999,
+        maximumScore: 1,
+        topicPerformance: [],
+      },
+    });
+
+    const result = await generateInterviewReport(sessionInput);
+
+    expect(mocks.findInterviewSessionById).toHaveBeenCalledExactlyOnceWith(userId, sessionId);
+
+    expect(mocks.generateInterviewReport).toHaveBeenCalledExactlyOnceWith({
+      ...context,
+      totalQuestions: 1,
+      answeredQuestions: 1,
+      skippedQuestions: 0,
+      overallScore: 80,
+      evaluations: [
+        {
+          topic: validQuestion.topic,
+          score: validEvaluation.score,
+          feedback: validEvaluation.feedback,
+        },
+      ],
+    });
+
+    expect(mocks.saveInterviewReport).toHaveBeenCalledExactlyOnceWith({
+      ...sessionInput,
+      report: {
+        ...reportContent,
+        totalQuestions: 1,
+        answeredQuestions: 1,
+        skippedQuestions: 0,
+        earnedScore: 8,
+        maximumScore: 10,
+        overallScore: 80,
+        topicPerformance: [
+          {
+            topic: validQuestion.topic,
+            totalQuestions: 1,
+            answeredQuestions: 1,
+            skippedQuestions: 0,
+            earnedScore: 8,
+            maximumScore: 10,
+            percentage: 80,
+          },
+        ],
+        generationMetadata: {
+          ...providerMetadata,
+          promptVersion: INTERVIEW_PROMPT_VERSION,
+          durationMs: expect.any(Number) as unknown,
+          generatedAt: expect.any(Date) as unknown,
+        },
+        generatedAt: expect.any(Date) as unknown,
+      },
+    });
+
+    expect(result.overallScore).toBe(80);
+    expect(result.earnedScore).toBe(8);
+    expect(result.maximumScore).toBe(10);
+    expect(result.summary).toBe(reportContent.summary);
+    expect(result).not.toHaveProperty('generationMetadata');
+  });
+
+  it('returns an existing report without making another provider call', async () => {
+    reportSession.report = createReport();
+
+    const result = await generateInterviewReport(sessionInput);
+
+    expect(result.overallScore).toBe(80);
+    expect(mocks.generateInterviewReport).not.toHaveBeenCalled();
+    expect(mocks.saveInterviewReport).not.toHaveBeenCalled();
+  });
+
+  it('rejects a missing owned session before report generation', async () => {
+    mocks.findInterviewSessionById.mockResolvedValue(null);
+
+    await expect(generateInterviewReport(sessionInput)).rejects.toMatchObject({
+      code: 'INTERVIEW_SESSION_NOT_FOUND',
+      statusCode: 404,
+    });
+
+    expect(mocks.generateInterviewReport).not.toHaveBeenCalled();
+    expect(mocks.saveInterviewReport).not.toHaveBeenCalled();
+  });
+
+  it.each(['in_progress', 'abandoned'] as const)(
+    'rejects report generation for %s sessions',
+    async (status) => {
+      mocks.findInterviewSessionById.mockResolvedValue(createSession({ status }));
+
+      await expect(generateInterviewReport(sessionInput)).rejects.toMatchObject({
+        code: 'INTERVIEW_SESSION_NOT_COMPLETED',
+        statusCode: 409,
+      });
+
+      expect(mocks.generateInterviewReport).not.toHaveBeenCalled();
+      expect(mocks.saveInterviewReport).not.toHaveBeenCalled();
+    },
+  );
+
+  it('rejects incomplete completed-session data before generation', async () => {
+    mocks.findInterviewSessionById.mockResolvedValue(
+      createSession({
+        status: 'completed',
+        completedAt,
+        config: { ...config, totalQuestions: 2 },
+        questions: [createAnsweredQuestion()],
+      }),
+    );
+
+    await expect(generateInterviewReport(sessionInput)).rejects.toMatchObject({
+      code: 'INTERVIEW_REPORT_INVALID_SESSION',
+      statusCode: 409,
+    });
+
+    expect(mocks.generateInterviewReport).not.toHaveBeenCalled();
+    expect(mocks.saveInterviewReport).not.toHaveBeenCalled();
+  });
+
+  it('rejects missing evaluation data before generation', async () => {
+    mocks.findInterviewSessionById.mockResolvedValue(
+      createSession({
+        status: 'completed',
+        completedAt,
+        config: { ...config, totalQuestions: 1 },
+        questions: [{ ...createPendingQuestion(), status: 'answered' }],
+      }),
+    );
+
+    await expect(generateInterviewReport(sessionInput)).rejects.toMatchObject({
+      code: 'INTERVIEW_REPORT_INVALID_SESSION',
+      statusCode: 409,
+    });
+
+    expect(mocks.generateInterviewReport).not.toHaveBeenCalled();
+    expect(mocks.saveInterviewReport).not.toHaveBeenCalled();
+  });
+
+  it('includes skipped questions in scores without sending skipped evaluations to AI', async () => {
+    reportSession = createSession({
+      status: 'completed',
+      completedAt,
+      config: { ...config, totalQuestions: 2 },
+      currentQuestionIndex: 1,
+      questions: [
+        createAnsweredQuestion(),
+        {
+          ...createSkippedQuestion(),
+          ...nextQuestion,
+          _id: new Types.ObjectId(nextQuestionId),
+          questionNumber: 2,
+        },
+      ],
+    });
+
+    mocks.findInterviewSessionById.mockResolvedValue(reportSession);
+
+    const result = await generateInterviewReport(sessionInput);
+
+    expect(mocks.generateInterviewReport).toHaveBeenCalledExactlyOnceWith({
+      ...context,
+      totalQuestions: 2,
+      answeredQuestions: 1,
+      skippedQuestions: 1,
+      overallScore: 40,
+      evaluations: [
+        {
+          topic: validQuestion.topic,
+          score: validEvaluation.score,
+          feedback: validEvaluation.feedback,
+        },
+      ],
+    });
+
+    expect(result.overallScore).toBe(40);
+    expect(result.earnedScore).toBe(8);
+    expect(result.maximumScore).toBe(20);
+    expect(result.topicPerformance[0]?.percentage).toBe(40);
+  });
+
+  it('supports completed interviews where every question was skipped', async () => {
+    reportSession = createSession({
+      status: 'completed',
+      completedAt,
+      config: { ...config, totalQuestions: 1 },
+      questions: [createSkippedQuestion()],
+    });
+
+    mocks.findInterviewSessionById.mockResolvedValue(reportSession);
+
+    mocks.generateInterviewReport.mockResolvedValue({
+      ...providerMetadata,
+      data: {
+        summary: 'No answers were submitted.',
+        strengths: [],
+        weaknesses: ['No technical performance could be assessed.'],
+        recommendations: ['Attempt the questions in the next interview.'],
+      },
+    });
+
+    const result = await generateInterviewReport(sessionInput);
+
+    expect(mocks.generateInterviewReport).toHaveBeenCalledExactlyOnceWith({
+      ...context,
+      totalQuestions: 1,
+      answeredQuestions: 0,
+      skippedQuestions: 1,
+      overallScore: 0,
+      evaluations: [],
+    });
+
+    expect(result.overallScore).toBe(0);
+    expect(result.answeredQuestions).toBe(0);
+    expect(result.skippedQuestions).toBe(1);
+  });
+
+  it('does not persist a report when AI generation fails', async () => {
+    const error = new AppError('GEMINI_SERVICE_UNAVAILABLE', 503, 'AI service unavailable');
+
+    mocks.generateInterviewReport.mockRejectedValue(error);
+
+    await expect(generateInterviewReport(sessionInput)).rejects.toBe(error);
+
+    expect(mocks.generateInterviewReport).toHaveBeenCalledTimes(1);
+    expect(mocks.saveInterviewReport).not.toHaveBeenCalled();
+  });
+
+  it('propagates repository errors without retrying AI', async () => {
+    const error = new Error('Database write failed');
+
+    mocks.saveInterviewReport.mockRejectedValue(error);
+
+    await expect(generateInterviewReport(sessionInput)).rejects.toBe(error);
+
+    expect(mocks.generateInterviewReport).toHaveBeenCalledTimes(1);
+    expect(mocks.saveInterviewReport).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['INTERVIEW_REPORT_ALREADY_EXISTS', 'INTERVIEW_CONCURRENT_MODIFICATION'])(
+    'returns the winning report after a concurrent save conflict: %s',
+    async (code) => {
+      const winningSession = createCompletedSession();
+      winningSession.report = {
+        ...createReport(),
+        summary: 'Report persisted by the concurrent request.',
+      };
+
+      mocks.findInterviewSessionById
+        .mockResolvedValueOnce(reportSession)
+        .mockResolvedValueOnce(winningSession);
+
+      mocks.saveInterviewReport.mockRejectedValue(
+        new AppError(code, 409, 'Concurrent report save'),
+      );
+
+      const result = await generateInterviewReport(sessionInput);
+
+      expect(result.summary).toBe('Report persisted by the concurrent request.');
+      expect(mocks.generateInterviewReport).toHaveBeenCalledTimes(1);
+      expect(mocks.saveInterviewReport).toHaveBeenCalledTimes(1);
+      expect(mocks.findInterviewSessionById).toHaveBeenCalledTimes(2);
+      expect(mocks.findInterviewSessionById).toHaveBeenLastCalledWith(userId, sessionId);
+    },
+  );
+
+  it('propagates a concurrent modification if no report was persisted', async () => {
+    const error = new AppError('INTERVIEW_CONCURRENT_MODIFICATION', 409, 'Concurrent modification');
+
+    mocks.saveInterviewReport.mockRejectedValue(error);
+
+    await expect(generateInterviewReport(sessionInput)).rejects.toBe(error);
+
+    expect(mocks.generateInterviewReport).toHaveBeenCalledTimes(1);
+    expect(mocks.saveInterviewReport).toHaveBeenCalledTimes(1);
+    expect(mocks.findInterviewSessionById).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects an unexpected repository result without a persisted report', async () => {
+    mocks.saveInterviewReport.mockResolvedValue(createCompletedSession());
+
+    await expect(generateInterviewReport(sessionInput)).rejects.toMatchObject({
+      code: 'INTERVIEW_REPORT_PERSISTENCE_FAILED',
+      statusCode: 500,
+    });
+
+    expect(mocks.generateInterviewReport).toHaveBeenCalledTimes(1);
+    expect(mocks.saveInterviewReport).toHaveBeenCalledTimes(1);
   });
 });

@@ -1,10 +1,10 @@
 import { INTERVIEW_LIMITS } from './interview.constants.js';
+import { calculateInterviewReportPerformance } from './interview.scoring.js';
 
 import type {
   InterviewQuestionDocument,
   InterviewReportDocument,
   InterviewSession,
-  InterviewTopicPerformance,
 } from './interview.types.js';
 
 export interface InterviewIntegrityIssue {
@@ -27,14 +27,6 @@ type AddIssue = (path: string, message: string) => void;
 
 function isPresent(value: unknown): boolean {
   return value !== undefined && value !== null;
-}
-
-function calculatePercentage(earnedScore: number, maximumScore: number): number {
-  if (maximumScore === 0) {
-    return 0;
-  }
-
-  return Math.round((earnedScore / maximumScore) * 10000) / 100;
 }
 
 function percentagesMatch(actual: number, expected: number): boolean {
@@ -119,74 +111,6 @@ function validateQuestionIntegrity(
   }
 }
 
-// Expected performance derived from stored questions
-
-function calculateExpectedPerformance(questions: readonly InterviewQuestionDocument[]): {
-  answeredQuestions: number;
-  skippedQuestions: number;
-  earnedScore: number;
-  maximumScore: number;
-  overallScore: number;
-  topicPerformance: Map<string, InterviewTopicPerformance>;
-} {
-  let answeredQuestions = 0;
-  let skippedQuestions = 0;
-  let earnedScore = 0;
-  let maximumScore = 0;
-
-  const topicPerformance = new Map<string, InterviewTopicPerformance>();
-
-  for (const question of questions) {
-    const score = question.status === 'answered' ? (question.evaluation?.score ?? 0) : 0;
-
-    if (question.status === 'answered') {
-      answeredQuestions += 1;
-    }
-
-    if (question.status === 'skipped') {
-      skippedQuestions += 1;
-    }
-
-    earnedScore += score;
-    maximumScore += question.maxScore;
-
-    const topic = topicPerformance.get(question.topic) ?? {
-      topic: question.topic,
-      totalQuestions: 0,
-      answeredQuestions: 0,
-      skippedQuestions: 0,
-      earnedScore: 0,
-      maximumScore: 0,
-      percentage: 0,
-    };
-
-    topic.totalQuestions += 1;
-    topic.earnedScore += score;
-    topic.maximumScore += question.maxScore;
-
-    if (question.status === 'answered') {
-      topic.answeredQuestions += 1;
-    }
-
-    if (question.status === 'skipped') {
-      topic.skippedQuestions += 1;
-    }
-
-    topic.percentage = calculatePercentage(topic.earnedScore, topic.maximumScore);
-
-    topicPerformance.set(question.topic, topic);
-  }
-
-  return {
-    answeredQuestions,
-    skippedQuestions,
-    earnedScore,
-    maximumScore,
-    overallScore: calculatePercentage(earnedScore, maximumScore),
-    topicPerformance,
-  };
-}
-
 // Report integrity
 
 function validateReportIntegrity(
@@ -194,9 +118,10 @@ function validateReportIntegrity(
   questions: readonly InterviewQuestionDocument[],
   addIssue: AddIssue,
 ): void {
-  const expected = calculateExpectedPerformance(questions);
+  const expected = calculateInterviewReportPerformance(questions);
+  const expectedTopics = new Map(expected.topicPerformance.map((topic) => [topic.topic, topic]));
 
-  if (report.totalQuestions !== questions.length) {
+  if (report.totalQuestions !== expected.totalQuestions) {
     addIssue('report.totalQuestions', 'Report question count does not match session');
   }
 
@@ -220,7 +145,7 @@ function validateReportIntegrity(
     addIssue('report.overallScore', 'Report overall score is inconsistent');
   }
 
-  if (report.topicPerformance.length !== expected.topicPerformance.size) {
+  if (report.topicPerformance.length !== expectedTopics.size) {
     addIssue('report.topicPerformance', 'Report topic count does not match session');
   }
 
@@ -237,7 +162,7 @@ function validateReportIntegrity(
 
     seenTopics.add(topic.topic);
 
-    const expectedTopic = expected.topicPerformance.get(topic.topic);
+    const expectedTopic = expectedTopics.get(topic.topic);
 
     if (!expectedTopic) {
       addIssue(`${path}.topic`, 'Performance topic does not exist in session');

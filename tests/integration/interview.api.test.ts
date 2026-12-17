@@ -17,6 +17,7 @@ import {
 import type {
   InterviewQuestion,
   InterviewEvaluation,
+  InterviewReport,
 } from '../../src/modules/interview/interview.schema.js';
 
 import type { InterviewReportDocument } from '../../src/modules/interview/interview.types.js';
@@ -25,12 +26,14 @@ const mocks = vi.hoisted(() => ({
   generateInterviewQuestion: vi.fn(),
   generateAdaptiveInterviewQuestion: vi.fn(),
   evaluateInterviewAnswer: vi.fn(),
+  generateInterviewReport: vi.fn(),
 }));
 
 vi.mock('../../src/modules/interview/interview.generation.js', () => ({
   generateInterviewQuestion: mocks.generateInterviewQuestion,
   generateAdaptiveInterviewQuestion: mocks.generateAdaptiveInterviewQuestion,
   evaluateInterviewAnswer: mocks.evaluateInterviewAnswer,
+  generateInterviewReport: mocks.generateInterviewReport,
 }));
 
 const endpoint = '/api/v1/interviews';
@@ -71,6 +74,13 @@ const evaluation: InterviewEvaluation = {
   strengths: ['External synchronization'],
   missingKeyPoints: ['Cleanup function'],
   improvedAnswer: 'useEffect supports synchronization and cleanup.',
+};
+
+const reportContent: InterviewReport = {
+  summary: 'Good understanding of React hooks.',
+  strengths: ['React fundamentals'],
+  weaknesses: ['Effect cleanup'],
+  recommendations: ['Practice cleanup functions.'],
 };
 
 const providerMetadata = {
@@ -214,6 +224,11 @@ beforeEach(async () => {
   mocks.evaluateInterviewAnswer.mockResolvedValue({
     ...providerMetadata,
     data: evaluation,
+  });
+
+  mocks.generateInterviewReport.mockResolvedValue({
+    ...providerMetadata,
+    data: reportContent,
   });
 });
 
@@ -1221,8 +1236,7 @@ describe('GET /api/v1/interviews/:id/report', () => {
       generatedAt,
     };
 
-    // Seed an existing report through the real repository.
-    // Report generation itself belongs to Phase 12.
+    // Seed an existing report through the real repository to verify read-only retrieval.
 
     await saveInterviewReport({
       userId,
@@ -1260,6 +1274,7 @@ describe('GET /api/v1/interviews/:id/report', () => {
     expect(mocks.generateAdaptiveInterviewQuestion).not.toHaveBeenCalled();
 
     expect(mocks.evaluateInterviewAnswer).toHaveBeenCalledTimes(1);
+    expect(mocks.generateInterviewReport).not.toHaveBeenCalled();
   });
 
   it('returns not found when a completed session has no report', async () => {
@@ -1285,6 +1300,7 @@ describe('GET /api/v1/interviews/:id/report', () => {
         code: 'INTERVIEW_REPORT_NOT_AVAILABLE',
       },
     });
+    expect(mocks.generateInterviewReport).not.toHaveBeenCalled();
   });
 
   it('rejects report retrieval for an active session', async () => {
@@ -1302,6 +1318,7 @@ describe('GET /api/v1/interviews/:id/report', () => {
         code: 'INTERVIEW_SESSION_NOT_COMPLETED',
       },
     });
+    expect(mocks.generateInterviewReport).not.toHaveBeenCalled();
   });
 });
 
@@ -1436,5 +1453,277 @@ describe('Complete interview API lifecycle', () => {
     expect(mocks.evaluateInterviewAnswer).toHaveBeenCalledTimes(1);
 
     expect(await InterviewSessionModel.countDocuments({})).toBe(1);
+  });
+});
+
+// POST /api/v1/interviews/:id/report
+
+describe('POST /api/v1/interviews/:id/report', () => {
+  it('generates a report from stored evaluations, persists it and exposes a secure DTO', async () => {
+    const { sessionId, questionId } = await startSession(1);
+
+    expect((await answerQuestion(sessionId, questionId)).status).toBe(200);
+    expect((await completeSession(sessionId)).status).toBe(200);
+    expect(mocks.generateInterviewReport).not.toHaveBeenCalled();
+
+    mocks.generateInterviewReport.mockResolvedValue({
+      ...providerMetadata,
+      data: { ...reportContent, overallScore: 100, earnedScore: 999 },
+    });
+
+    const response = await request(app)
+      .post(`${endpoint}/${sessionId}/report`)
+      .set('Authorization', authorization);
+
+    expect(response.status).toBe(200);
+    expect(response.headers['cache-control']).toBe('no-store');
+
+    expect(response.body).toMatchObject({
+      success: true,
+      data: {
+        ...reportContent,
+        totalQuestions: 1,
+        answeredQuestions: 1,
+        skippedQuestions: 0,
+        earnedScore: 8,
+        maximumScore: 10,
+        overallScore: 80,
+        topicPerformance: [
+          {
+            topic: firstQuestion.topic,
+            totalQuestions: 1,
+            answeredQuestions: 1,
+            skippedQuestions: 0,
+            earnedScore: 8,
+            maximumScore: 10,
+            percentage: 80,
+          },
+        ],
+      },
+    });
+
+    expect(response.text).not.toContain('generationMetadata');
+    expect(response.text).not.toContain(providerMetadata.model);
+    expect(response.text).not.toContain('userId');
+
+    expect(mocks.generateInterviewReport).toHaveBeenCalledExactlyOnceWith({
+      technology: config.technology,
+      experienceYears: config.experienceYears,
+      difficulty: config.difficulty,
+      interviewType: config.interviewType,
+      totalQuestions: 1,
+      answeredQuestions: 1,
+      skippedQuestions: 0,
+      overallScore: 80,
+      evaluations: [
+        {
+          topic: firstQuestion.topic,
+          score: evaluation.score,
+          feedback: evaluation.feedback,
+        },
+      ],
+    });
+
+    const stored = await findInterviewSessionById(userId, sessionId);
+
+    expect(stored?.status).toBe('completed');
+    expect(stored?.report?.overallScore).toBe(80);
+    expect(stored?.report?.generationMetadata.model).toBe(providerMetadata.model);
+    expect(stored?.report?.generatedAt).toBeInstanceOf(Date);
+
+    const retrieved = await request(app)
+      .get(`${endpoint}/${sessionId}/report`)
+      .set('Authorization', authorization);
+
+    expect(retrieved.status).toBe(200);
+    expect(retrieved.body).toEqual(response.body);
+    expect(mocks.generateInterviewReport).toHaveBeenCalledTimes(1);
+
+    const session = await request(app)
+      .get(`${endpoint}/${sessionId}`)
+      .set('Authorization', authorization);
+
+    expect(session.status).toBe(200);
+    expect(session.body).toMatchObject({
+      success: true,
+      data: { status: 'completed', reportAvailable: true },
+    });
+  });
+
+  it('includes skipped questions in deterministic overall and topic scores', async () => {
+    const { sessionId, questionId } = await startSession(2);
+
+    expect((await answerQuestion(sessionId, questionId)).status).toBe(200);
+
+    const next = await request(app)
+      .post(`${endpoint}/${sessionId}/next-question`)
+      .set('Authorization', authorization)
+      .send({ previousQuestionId: questionId });
+
+    expect(next.status).toBe(200);
+
+    const secondQuestionId = getCurrentQuestionId(next.body);
+
+    expect((await skipQuestion(sessionId, secondQuestionId)).status).toBe(200);
+    expect((await completeSession(sessionId)).status).toBe(200);
+
+    const response = await request(app)
+      .post(`${endpoint}/${sessionId}/report`)
+      .set('Authorization', authorization)
+      .send({});
+
+    expect(response.status).toBe(200);
+    expect(response.body).toMatchObject({
+      success: true,
+      data: {
+        totalQuestions: 2,
+        answeredQuestions: 1,
+        skippedQuestions: 1,
+        earnedScore: 8,
+        maximumScore: 20,
+        overallScore: 40,
+        topicPerformance: [
+          {
+            topic: firstQuestion.topic,
+            totalQuestions: 2,
+            answeredQuestions: 1,
+            skippedQuestions: 1,
+            earnedScore: 8,
+            maximumScore: 20,
+            percentage: 40,
+          },
+        ],
+      },
+    });
+
+    expect(mocks.generateInterviewReport.mock.calls).toMatchObject([
+      [
+        {
+          totalQuestions: 2,
+          answeredQuestions: 1,
+          skippedQuestions: 1,
+          overallScore: 40,
+          evaluations: [
+            { topic: firstQuestion.topic, score: evaluation.score, feedback: evaluation.feedback },
+          ],
+        },
+      ],
+    ]);
+
+    const stored = await findInterviewSessionById(userId, sessionId);
+    expect(stored?.report?.overallScore).toBe(40);
+  });
+
+  it('generates a zero-score report for an all-skipped completed interview', async () => {
+    const { sessionId, questionId } = await startSession(1);
+
+    expect((await skipQuestion(sessionId, questionId)).status).toBe(200);
+    expect((await completeSession(sessionId)).status).toBe(200);
+
+    mocks.generateInterviewReport.mockResolvedValue({
+      ...providerMetadata,
+      data: {
+        summary: 'No questions were answered.',
+        strengths: [],
+        weaknesses: ['No technical knowledge could be assessed.'],
+        recommendations: ['Attempt the interview questions.'],
+      },
+    });
+
+    const response = await request(app)
+      .post(`${endpoint}/${sessionId}/report`)
+      .set('Authorization', authorization);
+
+    expect(response.status).toBe(200);
+    expect(response.body).toMatchObject({
+      success: true,
+      data: {
+        totalQuestions: 1,
+        answeredQuestions: 0,
+        skippedQuestions: 1,
+        earnedScore: 0,
+        maximumScore: 10,
+        overallScore: 0,
+        strengths: [],
+      },
+    });
+
+    expect(mocks.generateInterviewReport.mock.calls).toMatchObject([
+      [{ overallScore: 0, answeredQuestions: 0, skippedQuestions: 1, evaluations: [] }],
+    ]);
+
+    const stored = await findInterviewSessionById(userId, sessionId);
+    expect(stored?.report?.overallScore).toBe(0);
+  });
+
+  it('returns an unchanged saved report on repeated POST without another provider call', async () => {
+    const { sessionId, questionId } = await startSession(1);
+
+    expect((await answerQuestion(sessionId, questionId)).status).toBe(200);
+    expect((await completeSession(sessionId)).status).toBe(200);
+
+    const first = await request(app)
+      .post(`${endpoint}/${sessionId}/report`)
+      .set('Authorization', authorization);
+
+    expect(first.status).toBe(200);
+
+    mocks.generateInterviewReport.mockRejectedValue(new Error('Provider should not be called'));
+
+    const repeated = await request(app)
+      .post(`${endpoint}/${sessionId}/report`)
+      .set('Authorization', authorization);
+
+    expect(repeated.status).toBe(200);
+    expect(repeated.body).toEqual(first.body);
+    expect(mocks.generateInterviewReport).toHaveBeenCalledTimes(1);
+
+    const stored = await findInterviewSessionById(userId, sessionId);
+    expect(stored?.report?.summary).toBe(reportContent.summary);
+  });
+
+  it.each(['in_progress', 'abandoned'] as const)(
+    'rejects report generation for %s sessions',
+    async (status) => {
+      const { sessionId } = await startSession();
+
+      if (status === 'abandoned') {
+        const abandoned = await request(app)
+          .post(`${endpoint}/${sessionId}/abandon`)
+          .set('Authorization', authorization);
+
+        expect(abandoned.status).toBe(200);
+      }
+
+      const response = await request(app)
+        .post(`${endpoint}/${sessionId}/report`)
+        .set('Authorization', authorization);
+
+      expect(response.status).toBe(409);
+      expect(response.body).toMatchObject({
+        success: false,
+        error: { code: 'INTERVIEW_SESSION_NOT_COMPLETED' },
+      });
+
+      expect(mocks.generateInterviewReport).not.toHaveBeenCalled();
+
+      const stored = await findInterviewSessionById(userId, sessionId);
+      expect(stored?.report).toBeUndefined();
+    },
+  );
+
+  it('returns not found without generation for a missing session', async () => {
+    const missingId = new Types.ObjectId().toHexString();
+
+    const response = await request(app)
+      .post(`${endpoint}/${missingId}/report`)
+      .set('Authorization', authorization);
+
+    expect(response.status).toBe(404);
+    expect(response.body).toMatchObject({
+      success: false,
+      error: { code: 'INTERVIEW_SESSION_NOT_FOUND' },
+    });
+    expect(mocks.generateInterviewReport).not.toHaveBeenCalled();
   });
 });

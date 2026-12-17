@@ -8,9 +8,12 @@ import {
   generateInterviewQuestion,
   evaluateInterviewAnswer,
   generateAdaptiveInterviewQuestion,
+  generateInterviewReport as generateReportContent,
 } from './interview.generation.js';
 
 import { extractInterviewPerformance } from './interview.performance.js';
+
+import { calculateInterviewReportPerformance } from './interview.scoring.js';
 
 import { selectNextInterviewQuestion } from './interview.adaptive.js';
 
@@ -26,6 +29,7 @@ import {
   appendInterviewQuestion,
   completeInterviewSession,
   abandonInterviewSession,
+  saveInterviewReport,
 } from './interview.repository.js';
 
 import type {
@@ -380,4 +384,106 @@ export async function getInterviewReport(
   }
 
   return toInterviewReportDto(session.report);
+}
+
+// Generate and persist interview performance report
+
+export async function generateInterviewReport(
+  input: InterviewSessionOperationInput,
+): Promise<InterviewReportDto> {
+  const session = await requireOwnedSession(input);
+
+  if (session.status !== 'completed') {
+    throw new AppError(
+      'INTERVIEW_SESSION_NOT_COMPLETED',
+      409,
+      'Complete the interview before generating the report',
+    );
+  }
+
+  if (session.report) {
+    return toInterviewReportDto(session.report);
+  }
+
+  const performance = calculateInterviewReportPerformance(session.questions);
+
+  const evaluations = session.questions.flatMap((question) =>
+    question.status === 'answered' && question.evaluation
+      ? [
+          {
+            topic: question.topic,
+            score: question.evaluation.score,
+            feedback: question.evaluation.feedback,
+          },
+        ]
+      : [],
+  );
+
+  if (
+    performance.totalQuestions !== session.config.totalQuestions ||
+    performance.answeredQuestions + performance.skippedQuestions !== performance.totalQuestions ||
+    evaluations.length !== performance.answeredQuestions
+  ) {
+    throw new AppError(
+      'INTERVIEW_REPORT_INVALID_SESSION',
+      409,
+      'Interview session does not contain complete evaluation data',
+    );
+  }
+
+  const generationStartedAt = Date.now();
+
+  const result = await generateReportContent({
+    ...createPromptContext(session.config),
+    totalQuestions: performance.totalQuestions,
+    answeredQuestions: performance.answeredQuestions,
+    skippedQuestions: performance.skippedQuestions,
+    overallScore: performance.overallScore,
+    evaluations,
+  });
+
+  const generatedAt = new Date();
+
+  const generationMetadata = createGenerationMetadata(result, generationStartedAt, generatedAt);
+
+  try {
+    const updatedSession = await saveInterviewReport({
+      userId: input.userId,
+      sessionId: input.sessionId,
+      report: {
+        ...performance,
+        summary: result.data.summary,
+        strengths: [...result.data.strengths],
+        weaknesses: [...result.data.weaknesses],
+        recommendations: [...result.data.recommendations],
+        generationMetadata,
+        generatedAt,
+      },
+    });
+
+    if (!updatedSession.report) {
+      throw new AppError(
+        'INTERVIEW_REPORT_PERSISTENCE_FAILED',
+        500,
+        'Unable to save interview report',
+      );
+    }
+
+    return toInterviewReportDto(updatedSession.report);
+  } catch (error) {
+    if (
+      error instanceof AppError &&
+      (error.code === 'INTERVIEW_REPORT_ALREADY_EXISTS' ||
+        error.code === 'INTERVIEW_CONCURRENT_MODIFICATION')
+    ) {
+      // A concurrent request may have persisted the report first.
+      const latestSession = await requireOwnedSession(input);
+
+      if (latestSession.status === 'completed' && latestSession.report) {
+        return toInterviewReportDto(latestSession.report);
+      }
+    }
+
+    throw error;
+  }
 }
