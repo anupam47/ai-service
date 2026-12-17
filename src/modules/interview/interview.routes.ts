@@ -19,6 +19,7 @@ import {
   completeInterviewController,
   abandonInterviewController,
   getInterviewReportController,
+  generateInterviewReportController,
 } from './interview.controller.js';
 
 import {
@@ -32,6 +33,7 @@ import {
   completeInterviewRequestSchema,
   abandonInterviewRequestSchema,
   getInterviewReportRequestSchema,
+  generateInterviewReportRequestSchema,
 } from './interview.request.schema.js';
 
 export const interviewRouter = Router();
@@ -128,4 +130,13 @@ interviewRouter.get(
   generalApiRateLimiter,
   validateRequest(getInterviewReportRequestSchema),
   getInterviewReportController,
+);
+
+// Generate and persist interview performance report
+
+interviewRouter.post(
+  '/:id/report',
+  aiGenerationRateLimiter,
+  validateRequest(generateInterviewReportRequestSchema),
+  generateInterviewReportController,
 );
