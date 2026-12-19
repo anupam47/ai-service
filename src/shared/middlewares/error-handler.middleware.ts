@@ -2,7 +2,7 @@ import type { Request, Response, NextFunction } from 'express';
 
 import { AppError } from '../errors/app-error.js';
 import { ValidationError } from '../errors/validation-error.js';
-import { safeErrorDetails } from '../errors/safe-error.js';
+import { getHttpErrorDetails } from '../logger/http-error-details.js';
 import { logger } from '../logger/logger.js';
 
 export function errorHandler(
@@ -12,7 +12,20 @@ export function errorHandler(
   next: NextFunction,
 ): void {
   if (response.headersSent) {
-    next(error);
+    logger.error(
+      {
+        event: 'http_application_error',
+        requestId: request.id,
+        code: 'HTTP_RESPONSE_ALREADY_STARTED',
+        statusCode: response.statusCode,
+        error: getHttpErrorDetails(error),
+      },
+      'HTTP response interrupted',
+    );
+
+    // Express must finish/abort the existing response. Do not forward an
+    // arbitrary error message, cause or stack to its default error logger.
+    next(new Error('HTTP response interrupted'));
     return;
   }
 
@@ -32,6 +45,7 @@ export function errorHandler(
     if (error.statusCode >= 500) {
       logger.error(
         {
+          event: 'http_application_error',
           requestId: request.id,
           code: error.code,
           statusCode: error.statusCode,
@@ -74,8 +88,11 @@ export function errorHandler(
 
   logger.error(
     {
+      event: 'http_application_error',
       requestId: request.id,
-      error: safeErrorDetails(error),
+      code: 'INTERNAL_SERVER_ERROR',
+      statusCode: 500,
+      error: getHttpErrorDetails(error),
     },
     'Unhandled application error',
   );

@@ -19,6 +19,7 @@ import type {
   InterviewQuestionDocument,
   InterviewReportDocument,
   InterviewSession,
+  InterviewSessionSummarySource,
   InterviewTopicPerformance,
 } from './interview.types.js';
 
@@ -83,7 +84,9 @@ export function toInterviewQuestionDto(question: InterviewQuestionDocument): Int
   return dto;
 }
 
-export function toInterviewProgressDto(session: InterviewSession): InterviewProgressDto {
+export function toInterviewProgressDto(
+  session: Pick<InterviewSessionSummarySource, 'config' | 'questions'>,
+): InterviewProgressDto {
   const totalQuestions = session.config.totalQuestions;
 
   const generatedQuestions = session.questions.length;
@@ -145,7 +148,7 @@ export function toInterviewReportDto(report: InterviewReportDocument): Interview
 }
 
 export function toInterviewSessionSummaryDto(
-  session: InterviewSession,
+  session: InterviewSessionSummarySource,
 ): InterviewSessionSummaryDto {
   const dto: InterviewSessionSummaryDto = {
     id: session._id.toHexString(),

@@ -2,9 +2,12 @@ import mongoose from 'mongoose';
 import { env } from './env.js';
 import { logger } from '../shared/logger/logger.js';
 import { safeErrorDetails } from '../shared/errors/safe-error.js';
+import { mongoHealth } from '../shared/health/dependency-health.js';
+import { ReadinessProbe } from '../shared/health/readiness-probe.js';
 
 let connectPromise: Promise<typeof mongoose> | null = null;
 let listenersRegistered = false;
+const readinessProbe = new ReadinessProbe(mongoHealth);
 
 function registerConnectionListeners(): void {
   if (listenersRegistered) {
@@ -13,18 +16,22 @@ function registerConnectionListeners(): void {
   listenersRegistered = true;
 
   mongoose.connection.on('connected', () => {
+    readinessProbe.invalidate();
     logger.info('MongoDB connected');
   });
   mongoose.connection.on('disconnected', () => {
+    readinessProbe.invalidate();
     logger.warn('MongoDB disconnected');
   });
   mongoose.connection.on('reconnected', () => {
+    readinessProbe.invalidate();
     logger.info('MongoDB reconnected');
   });
   mongoose.connection.on('error', (error: Error) => {
     logger.error({ error: safeErrorDetails(error) }, 'MongoDB connection error');
   });
   mongoose.connection.on('close', () => {
+    readinessProbe.invalidate();
     logger.info('MongoDB connection closed');
   });
 }
@@ -60,51 +67,43 @@ export async function connectDatabase(uriOverride?: string): Promise<typeof mong
     throw new Error('MongoDB URI is required');
   }
 
-  connectPromise = mongoose
-    .connect(uri, {
-      dbName: env.MONGODB_DB_NAME,
-      maxPoolSize: env.MONGODB_MAX_POOL_SIZE,
-      minPoolSize: env.MONGODB_MIN_POOL_SIZE,
-      serverSelectionTimeoutMS: env.MONGODB_SERVER_SELECTION_TIMEOUT_MS,
-    })
-    .catch((error: unknown) => {
-      connectPromise = null;
-      throw error;
-    });
+  const pending = mongoose.connect(uri, {
+    dbName: env.MONGODB_DB_NAME,
+    maxPoolSize: env.MONGODB_MAX_POOL_SIZE,
+    minPoolSize: env.MONGODB_MIN_POOL_SIZE,
+    serverSelectionTimeoutMS: env.MONGODB_SERVER_SELECTION_TIMEOUT_MS,
+  });
 
-  return connectPromise;
+  connectPromise = pending;
+
+  try {
+    return await pending;
+  } finally {
+    if (connectPromise === pending) {
+      connectPromise = null;
+    }
+  }
 }
 
 export async function checkDatabaseReadiness(timeoutMs = 1500): Promise<boolean> {
-  if (mongoose.connection.readyState !== mongoose.STATES.connected || !mongoose.connection.db) {
+  const db = mongoose.connection.db;
+
+  if (mongoose.connection.readyState !== mongoose.STATES.connected || !db) {
     return false;
   }
 
-  try {
-    let timeout: ReturnType<typeof setTimeout> | undefined;
-    try {
-      await Promise.race([
-        mongoose.connection.db.admin().ping(),
-        new Promise<never>((_resolve, reject) => {
-          timeout = setTimeout(() => {
-            reject(new Error('Database readiness timeout'));
-          }, timeoutMs);
-        }),
-      ]);
-    } finally {
-      if (timeout) {
-        clearTimeout(timeout);
-      }
-    }
-    return true;
-  } catch {
-    return false;
-  }
+  const ready = await readinessProbe.check(() => db.admin().ping(), timeoutMs);
+
+  return ready && getDatabaseState() === 'connected' && mongoose.connection.db === db;
+}
+
+export function isDatabaseReadinessProbeInFlight(): boolean {
+  return readinessProbe.isInFlight();
 }
 
 export async function closeDatabase(): Promise<void> {
+  readinessProbe.invalidate();
   connectPromise = null;
-  if (mongoose.connection.readyState !== mongoose.STATES.disconnected) {
-    await mongoose.disconnect();
-  }
+  // A transient disconnected state can still have a live driver attempting reconnect.
+  await mongoose.disconnect();
 }

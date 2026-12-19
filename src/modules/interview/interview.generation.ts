@@ -1,4 +1,5 @@
 import { generateLLMStructured } from '../../integrations/llm/llm.service.js';
+import { withLLMOperation } from '../../integrations/llm/llm.observability.js';
 
 import type { LLMStructuredGenerationResult } from '../../integrations/llm/llm.types.js';
 
@@ -41,10 +42,12 @@ export async function generateInterviewQuestion(
 
   const prompt = buildQuestionPrompt(context);
 
-  const result = await generateLLMStructured({
-    ...prompt,
-    schema: interviewQuestionSchema,
-  });
+  const result = await withLLMOperation('question_generation', () =>
+    generateLLMStructured({
+      ...prompt,
+      schema: interviewQuestionSchema,
+    }),
+  );
 
   assertQuestionSafeguards(result.data, context);
 
@@ -62,10 +65,12 @@ export async function evaluateInterviewAnswer(
 
   const prompt = buildAnswerEvaluationPrompt(context);
 
-  const result = await generateLLMStructured({
-    ...prompt,
-    schema: interviewEvaluationSchema,
-  });
+  const result = await withLLMOperation('answer_evaluation', () =>
+    generateLLMStructured({
+      ...prompt,
+      schema: interviewEvaluationSchema,
+    }),
+  );
 
   if (result.data.score === 0) {
     return {
@@ -87,10 +92,12 @@ export async function generateAdaptiveInterviewQuestion(
 
   const prompt = buildAdaptiveQuestionPrompt(context);
 
-  const result = await generateLLMStructured({
-    ...prompt,
-    schema: interviewAdaptiveQuestionSchema,
-  });
+  const result = await withLLMOperation('adaptive_question_generation', () =>
+    generateLLMStructured({
+      ...prompt,
+      schema: interviewAdaptiveQuestionSchema,
+    }),
+  );
 
   assertQuestionSafeguards(result.data, {
     ...context,
@@ -107,8 +114,10 @@ export async function generateInterviewReport(
 
   const prompt = buildInterviewReportPrompt(context);
 
-  return generateLLMStructured({
-    ...prompt,
-    schema: interviewReportSchema,
-  });
+  return withLLMOperation('report_generation', () =>
+    generateLLMStructured({
+      ...prompt,
+      schema: interviewReportSchema,
+    }),
+  );
 }
