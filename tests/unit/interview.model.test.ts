@@ -146,7 +146,7 @@ describe('Interview session model', () => {
           ([fields, options]) =>
             fields.userId === 1 &&
             fields.createdAt === -1 &&
-            options.name === 'interview_user_history_idx',
+            options.name === 'interview_user_history_sort_idx',
         ),
       ).toBe(true);
     });
@@ -160,7 +160,7 @@ describe('Interview session model', () => {
             fields.userId === 1 &&
             fields.status === 1 &&
             fields.updatedAt === -1 &&
-            options.name === 'interview_user_status_updated_idx',
+            options.name === 'interview_user_status_updated_sort_idx',
         ),
       ).toBe(true);
     });

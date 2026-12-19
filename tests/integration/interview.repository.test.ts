@@ -96,7 +96,7 @@ function getCurrentQuestionId(session: InterviewSessionDocument): string {
   return question._id.toHexString();
 }
 
-function getSessionId(session: InterviewSessionDocument): string {
+function getSessionId(session: Pick<InterviewSessionDocument, '_id'>): string {
   return session._id.toHexString();
 }
 
@@ -775,13 +775,13 @@ describe('Interview repository integration', () => {
     it('creates the user history index in MongoDB', async () => {
       const indexes = await InterviewSessionModel.collection.indexes();
 
-      expect(indexes.some((index) => index.name === 'interview_user_history_idx')).toBe(true);
+      expect(indexes.some((index) => index.name === 'interview_user_history_sort_idx')).toBe(true);
     });
 
     it('creates the active session index in MongoDB', async () => {
       const indexes = await InterviewSessionModel.collection.indexes();
 
-      expect(indexes.some((index) => index.name === 'interview_user_status_updated_idx')).toBe(
+      expect(indexes.some((index) => index.name === 'interview_user_status_updated_sort_idx')).toBe(
         true,
       );
     });

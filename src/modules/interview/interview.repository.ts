@@ -7,6 +7,11 @@ import { AppError } from '../../shared/errors/app-error.js';
 import { INTERVIEW_DEFAULTS, INTERVIEW_LIMITS } from './interview.constants.js';
 
 import { InterviewSessionModel } from './interview.model.js';
+import {
+  INTERVIEW_ACTIVE_SORT,
+  INTERVIEW_HISTORY_SORT,
+  INTERVIEW_SUMMARY_PROJECTION,
+} from './interview.queries.js';
 
 import type { InterviewEvaluation } from './interview.schema.js';
 
@@ -17,6 +22,7 @@ import type {
   InterviewReportDocument,
   InterviewSession,
   InterviewSessionStatus,
+  InterviewSessionSummarySource,
 } from './interview.types.js';
 
 export type InterviewSessionDocument = HydratedDocument<InterviewSession>;
@@ -48,7 +54,7 @@ export interface FindInterviewSessionsInput {
 }
 
 export interface InterviewSessionPage {
-  sessions: InterviewSessionDocument[];
+  sessions: InterviewSessionSummarySource[];
   pagination: {
     page: number;
     limit: number;
@@ -254,12 +260,11 @@ export async function findInterviewSessions(
 
   const [sessions, total] = await Promise.all([
     InterviewSessionModel.find(filter)
-      .sort({
-        createdAt: -1,
-        _id: -1,
-      })
+      .select(INTERVIEW_SUMMARY_PROJECTION)
+      .sort(INTERVIEW_HISTORY_SORT)
       .skip(skip)
       .limit(limit)
+      .lean<InterviewSessionSummarySource[]>()
       .exec(),
 
     InterviewSessionModel.countDocuments(filter).exec(),
@@ -286,18 +291,17 @@ export async function findInterviewSessions(
 export async function findActiveInterviewSessions(
   userId: string,
   limit: number = PAGINATION.DEFAULT_LIMIT,
-): Promise<InterviewSessionDocument[]> {
+): Promise<InterviewSessionSummarySource[]> {
   validatePagination(1, limit);
 
   return InterviewSessionModel.find({
     userId: toObjectId(userId, 'userId'),
     status: 'in_progress',
   })
-    .sort({
-      updatedAt: -1,
-      _id: -1,
-    })
+    .select(INTERVIEW_SUMMARY_PROJECTION)
+    .sort(INTERVIEW_ACTIVE_SORT)
     .limit(limit)
+    .lean<InterviewSessionSummarySource[]>()
     .exec();
 }
 

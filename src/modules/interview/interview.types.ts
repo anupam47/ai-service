@@ -100,3 +100,13 @@ export interface InterviewSession {
   createdAt: Date;
   updatedAt: Date;
 }
+
+// Read-only shape used by history and active interview queries.
+// A full InterviewSession is structurally compatible with this subset.
+export type InterviewSessionSummarySource = Pick<
+  InterviewSession,
+  '_id' | 'userId' | 'config' | 'status' | 'startedAt' | 'completedAt' | 'createdAt' | 'updatedAt'
+> & {
+  questions: Pick<InterviewQuestionDocument, 'status'>[];
+  report?: Pick<InterviewReportDocument, 'overallScore'>;
+};

@@ -5,10 +5,58 @@ import { logger } from './shared/logger/logger.js';
 import { closeDatabase, connectDatabase } from './config/database.js';
 import { markAcceptingTraffic, markNotAcceptingTraffic } from './shared/runtime-state.js';
 import { safeErrorDetails } from './shared/errors/safe-error.js';
+import { runtimeMetrics } from './shared/metrics/runtime-metrics.js';
+import { drainServerAndCloseDatabase } from './shared/shutdown.js';
 
 let server: Server | null = null;
 let shutdownStarted = false;
-let forceShutdownTimeout: ReturnType<typeof setTimeout> | null = null;
+let shutdownExitCode = 0;
+
+const shutdown = (reason: NodeJS.Signals | 'startup_failure', failed = false): void => {
+  if (failed) {
+    shutdownExitCode = 1;
+  }
+
+  if (shutdownStarted) {
+    logger.warn({ reason }, 'Repeated shutdown request ignored');
+    return;
+  }
+
+  shutdownStarted = true;
+  markNotAcceptingTraffic();
+  runtimeMetrics.stop();
+  logger.info({ reason }, 'Shutdown started');
+
+  const forceShutdownTimeout = setTimeout(() => {
+    logger.error('Shutdown deadline exceeded; forcing process exit');
+    try {
+      server?.closeAllConnections();
+    } finally {
+      process.exit(1);
+    }
+  }, 15000);
+
+  void drainServerAndCloseDatabase(server, closeDatabase, {
+    onError: (stage, error): void => {
+      logger.error(
+        { error: safeErrorDetails(error) },
+        stage === 'http' ? 'HTTP server shutdown failed' : 'MongoDB shutdown failed',
+      );
+    },
+    onForcedConnectionsClose: (): void => {
+      logger.warn('Shutdown timeout reached; closing idle and active HTTP connections');
+    },
+  })
+    .then((clean) => {
+      clearTimeout(forceShutdownTimeout);
+      process.exit(clean ? shutdownExitCode : 1);
+    })
+    .catch((error: unknown) => {
+      clearTimeout(forceShutdownTimeout);
+      logger.error({ error: safeErrorDetails(error) }, 'Shutdown failed unexpectedly');
+      process.exit(1);
+    });
+};
 
 async function bootstrap(): Promise<void> {
   try {
@@ -24,8 +72,14 @@ async function bootstrap(): Promise<void> {
       return;
     }
 
-    markAcceptingTraffic();
     server = app.listen(env.PORT, '0.0.0.0', () => {
+      if (shutdownStarted) {
+        return;
+      }
+
+      runtimeMetrics.start();
+      markAcceptingTraffic();
+
       logger.info(
         {
           service: env.SERVICE_NAME,
@@ -38,72 +92,22 @@ async function bootstrap(): Promise<void> {
 
     server.on('error', (error: Error) => {
       logger.fatal({ error: safeErrorDetails(error) }, 'Server failed to start');
-      process.exitCode = 1;
+      shutdown('startup_failure', true);
     });
   } catch (error: unknown) {
+    if (shutdownStarted) {
+      return;
+    }
+
     logger.fatal({ error: safeErrorDetails(error) }, 'Application bootstrap failed');
-    process.exit(1);
+    shutdown('startup_failure', true);
   }
 }
 
-const shutdown = (signal: NodeJS.Signals): void => {
-  if (shutdownStarted) {
-    logger.warn({ signal }, 'Repeated shutdown signal ignored');
-    return;
-  }
-  shutdownStarted = true;
-  markNotAcceptingTraffic();
-  logger.info({ signal }, 'Shutdown signal received');
-
-  forceShutdownTimeout = setTimeout(() => {
-    logger.error('Shutdown deadline exceeded; forcing process exit');
-    server?.closeAllConnections();
-    process.exit(1);
-  }, 15000);
-
-  if (!server) {
-    void closeDatabase()
-      .catch((error: unknown) => {
-        logger.error({ error: safeErrorDetails(error) }, 'MongoDB shutdown failed');
-      })
-      .finally(() => {
-        if (forceShutdownTimeout) {
-          clearTimeout(forceShutdownTimeout);
-          forceShutdownTimeout = null;
-        }
-        process.exit(0);
-      });
-    return;
-  }
-
-  const shutdownTimeout = setTimeout(() => {
-    logger.warn('Shutdown timeout reached; closing idle and active HTTP connections');
-    server?.closeAllConnections();
-  }, 10000);
-
-  server.close((error) => {
-    clearTimeout(shutdownTimeout);
-    if (error) {
-      logger.error({ error: safeErrorDetails(error) }, 'HTTP server shutdown failed');
-    }
-    void closeDatabase()
-      .catch((databaseError: unknown) => {
-        logger.error({ error: safeErrorDetails(databaseError) }, 'MongoDB shutdown failed');
-      })
-      .finally(() => {
-        if (forceShutdownTimeout) {
-          clearTimeout(forceShutdownTimeout);
-          forceShutdownTimeout = null;
-        }
-        process.exit(error ? 1 : 0);
-      });
-  });
-};
-
-process.once('SIGTERM', () => {
+process.on('SIGTERM', () => {
   shutdown('SIGTERM');
 });
-process.once('SIGINT', () => {
+process.on('SIGINT', () => {
   shutdown('SIGINT');
 });
 

@@ -4,6 +4,7 @@ import { AppError } from '../../shared/errors/app-error.js';
 
 import { LLM_INPUT_LIMITS } from './llm.constants.js';
 import { getLLMProvider } from './llm.registry.js';
+import { getLLMOperation, llmMetrics } from './llm.observability.js';
 
 import { createLLMResponseSchema, parseLLMResponse } from './llm.schema.js';
 
@@ -69,12 +70,22 @@ export async function generateLLMStructured<TSchema extends z.ZodType>(
     responseSchema,
   });
 
-  const data = await parseLLMResponse(result.text, options.schema);
+  const operation = getLLMOperation();
 
-  return {
-    data,
-    provider: result.provider,
-    model: result.model,
-    usage: result.usage,
-  };
+  try {
+    const data = await parseLLMResponse(result.text, options.schema);
+
+    llmMetrics.recordStructuredValidation(operation, true);
+
+    return {
+      data,
+      provider: result.provider,
+      model: result.model,
+      usage: result.usage,
+    };
+  } catch (error) {
+    llmMetrics.recordStructuredValidation(operation, false);
+
+    throw error;
+  }
 }
